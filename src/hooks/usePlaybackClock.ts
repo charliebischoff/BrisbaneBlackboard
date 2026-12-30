@@ -14,8 +14,6 @@ export function usePlaybackClock(durationSeconds: number, speed = 1, loopHoldSec
   const [isPlaying, setIsPlaying] = useState(false)
   /** Runs past 1 while a looping clock is holding on the last frame. */
   const rawRef = useRef(0)
-  /** Seconds still to wait on the current frame before moving. */
-  const holdRef = useRef(0)
 
   useEffect(() => {
     if (!isPlaying) return
@@ -25,11 +23,6 @@ export function usePlaybackClock(durationSeconds: number, speed = 1, loopHoldSec
     const tick = (now: number) => {
       const dt = last === null ? 0 : Math.min((now - last) / 1000, MAX_FRAME_SECONDS)
       last = now
-      if (holdRef.current > 0) {
-        holdRef.current -= dt
-        frame = requestAnimationFrame(tick)
-        return
-      }
       rawRef.current += (dt * speed) / durationSeconds
       if (rawRef.current >= end) {
         if (loopHoldSeconds === undefined) {
@@ -47,12 +40,8 @@ export function usePlaybackClock(durationSeconds: number, speed = 1, loopHoldSec
     return () => cancelAnimationFrame(frame)
   }, [isPlaying, durationSeconds, speed, loopHoldSeconds])
 
-  /**
-   * Plays from wherever the clock is — or from the top, if it had finished.
-   * `holdSeconds` keeps the picture still that long first.
-   */
-  const play = useCallback((holdSeconds = 0) => {
-    holdRef.current = Math.max(holdRef.current, holdSeconds)
+  /** Plays from wherever the clock is — or from the top, if it had finished. */
+  const play = useCallback(() => {
     if (rawRef.current >= 1) {
       rawRef.current = 0
       setT(0)
@@ -64,7 +53,6 @@ export function usePlaybackClock(durationSeconds: number, speed = 1, loopHoldSec
 
   const reset = useCallback(() => {
     rawRef.current = 0
-    holdRef.current = 0
     setT(0)
     setIsPlaying(false)
   }, [])

@@ -3,7 +3,6 @@ import { flushSync } from 'react-dom'
 import { Stage, Layer, Circle } from 'react-konva'
 import Konva from 'konva'
 import Court from './Court'
-import CourtFade from './CourtFade'
 import PlayerToken from './PlayerToken'
 import RouteLine from './RouteLine'
 import FreeDrawMarks from './FreeDrawMarks'
@@ -281,152 +280,150 @@ export default function CourtEditor({ editor, onOpenRoster }: Props) {
 
   return (
     <div ref={containerRef} className="court-stage-wrapper w-full h-full flex items-center justify-center">
-      <CourtFade courtType={editor.courtType} isHeld={editor.watching?.source === 'saved'}>
-        <Stage
-          ref={stageRef}
-          width={COURT_WIDTH * scale}
-          height={COURT_HEIGHT * scale}
-          scaleX={scale}
-          scaleY={scale}
-          onClick={handleStageClick}
-          onTap={handleStageClick}
-          onMouseDown={handleStagePointerDown}
-          onTouchStart={handleStagePointerDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
-          className="rounded-lg shadow-2xl shadow-black/50"
-        >
-          <Court courtType={editor.courtType} />
+      <Stage
+        ref={stageRef}
+        width={COURT_WIDTH * scale}
+        height={COURT_HEIGHT * scale}
+        scaleX={scale}
+        scaleY={scale}
+        onClick={handleStageClick}
+        onTap={handleStageClick}
+        onMouseDown={handleStagePointerDown}
+        onTouchStart={handleStagePointerDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={handleMouseUp}
+        className="rounded-lg shadow-2xl shadow-black/50"
+      >
+        <Court courtType={editor.courtType} />
 
-          {/* Lines are ordinary Konva nodes, and arrowheads are filled polygons, so
-              left listening they would hit-test — making every drawn line a dead
-              zone for ink: the press would target the line, the bare-court test in
-              handleStagePointerDown would fail, and the stroke would never start,
-              on exactly the busy board an annotation is most needed. Nothing is
-              lost by switching the layer off: a press on a line has never done
-              anything but fall through. */}
-          <Layer listening={false}>
-            {/* Under the routes: an annotation is the backdrop a play is drawn
-                against, and a coach's ring around the elbow must never obscure
-                the cut that runs through it. */}
-            {/* Filtered on the same floor as the routes: annotation shares the
-                visible-lines budget with everything else drawn. */}
+        {/* Lines are ordinary Konva nodes, and arrowheads are filled polygons, so
+            left listening they would hit-test — making every drawn line a dead
+            zone for ink: the press would target the line, the bare-court test in
+            handleStagePointerDown would fail, and the stroke would never start,
+            on exactly the busy board an annotation is most needed. Nothing is
+            lost by switching the layer off: a press on a line has never done
+            anything but fall through. */}
+        <Layer listening={false}>
+          {/* Under the routes: an annotation is the backdrop a play is drawn
+              against, and a coach's ring around the elbow must never obscure
+              the cut that runs through it. */}
+          {/* Filtered on the same floor as the routes: annotation shares the
+              visible-lines budget with everything else drawn. */}
+          <FreeDrawMarks
+            marks={editor.marks.filter((m) => m.seq >= visibleFloor)}
+            color={MARK_COLOR}
+          />
+
+          {editor.markGesture && editor.markGesture.length > 1 && (
             <FreeDrawMarks
-              marks={editor.marks.filter((m) => m.seq >= visibleFloor)}
+              marks={[{ id: 'live', points: editor.markGesture, seq: -1 }]}
               color={MARK_COLOR}
             />
+          )}
 
-            {editor.markGesture && editor.markGesture.length > 1 && (
-              <FreeDrawMarks
-                marks={[{ id: 'live', points: editor.markGesture, seq: -1 }]}
-                color={MARK_COLOR}
-              />
-            )}
+          {editor.routes.map((route) => {
+            const player = editor.rawPlayers.find((p) => p.id === route.playerId)
+            if (!player) return null
+            const segments = route.segments.filter((s) => s.seq >= visibleFloor)
+            if (segments.length === 0) return null
+            return <RouteLine key={route.playerId} segments={segments} color={TEAM_COLOR[player.team]} />
+          })}
 
-            {editor.routes.map((route) => {
-              const player = editor.rawPlayers.find((p) => p.id === route.playerId)
-              if (!player) return null
-              const segments = route.segments.filter((s) => s.seq >= visibleFloor)
-              if (segments.length === 0) return null
-              return <RouteLine key={route.playerId} segments={segments} color={TEAM_COLOR[player.team]} />
-            })}
-
-            {/* Ball throws — kept out of player routes so they animate the ball, not the passer.
-                A pickup (no `fromId`) draws nothing: the ball didn't travel, the player walked
-                to it, and that walk is already drawn as their route. */}
-            {editor.ballTransfers
-              .filter((transfer) => transfer.seq >= visibleFloor && transfer.fromId !== null)
-              .map((transfer, i) => (
-                <RouteLine key={`ball-${i}`} segments={[{ type: 'balltransfer', points: transfer.points }]} color={BALL_LINE_COLOR} />
-              ))}
-
-            {editor.ballGesture && editor.ballGesture.length > 1 && (
-              <RouteLine segments={[{ type: 'balltransfer', points: editor.ballGesture }]} color={BALL_LINE_COLOR} />
-            )}
-
-            {/* Live preview of the segment currently being dragged out */}
-            {editor.drawGesture &&
-              (() => {
-                const player = editor.rawPlayers.find((p) => p.id === editor.drawGesture!.playerId)
-                if (!player) return null
-                // Drag mode infers the style from possession rather than the picker.
-                const previewType =
-                  editor.mode === 'drag'
-                    ? editor.ballHolderId === player.id
-                      ? 'carry'
-                      : 'motion'
-                    : editor.lineType
-                return (
-                  <RouteLine
-                    segments={[{ type: previewType, points: editor.drawGesture.points }]}
-                    color={TEAM_COLOR[player.team]}
-                  />
-                )
-              })()}
-          </Layer>
-
-          {/* This layer is the whole of "anywhere but the players and the ball":
-              it keeps listening, so a press on a token is a route and a press on
-              the ball is a throw, and everything that misses them falls through to
-              the Stage as ink. The consequence is that a stroke can't begin on top
-              of a player — see the README's known gaps. */}
-          <Layer>
-            {/* Drop targets, only while the ball is actually in hand */}
-            {editor.ballGesture &&
-              editor.players
-                .filter((p) => p.id !== editor.ballHolderId)
-                .map((p) => (
-                  <Circle
-                    key={`catch-${p.id}`}
-                    x={p.x}
-                    y={p.y}
-                    radius={passCatchRadius(editor.playerRadius)}
-                    fill={ballHoverId === p.id ? CATCH_FILL_ACTIVE : CATCH_FILL}
-                    listening={false}
-                  />
-                ))}
-
-            {/* The mirror of the above: with the ball on the floor, dragging a
-                player shows where they have to finish to pick it up. */}
-            {editor.drawGesture && editor.ballLoosePos && (
-              <Circle
-                x={editor.ballLoosePos.x}
-                y={editor.ballLoosePos.y}
-                radius={passCatchRadius(editor.playerRadius)}
-                fill={ballPickupHover ? CATCH_FILL_ACTIVE : CATCH_FILL}
-                listening={false}
-              />
-            )}
-
-            {editor.players.map((player) => (
-              <PlayerToken
-                key={player.id}
-                player={player}
-                isSelected={editor.selectedPlayerId === player.id}
-                hasBall={editor.ballHolderId === player.id}
-                mode={editor.mode}
-                courtType={editor.courtType}
-                radius={editor.playerRadius}
-                scale={scale}
-                onSelect={handleTokenTap}
-                onMove={editor.movePlayer}
-                onDragStateChange={() => {}}
-                onDrawStart={(e) => startStroke(e, 'player', player.id)}
-              />
+          {/* Ball throws — kept out of player routes so they animate the ball, not the passer.
+              A pickup (no `fromId`) draws nothing: the ball didn't travel, the player walked
+              to it, and that walk is already drawn as their route. */}
+          {editor.ballTransfers
+            .filter((transfer) => transfer.seq >= visibleFloor && transfer.fromId !== null)
+            .map((transfer, i) => (
+              <RouteLine key={`ball-${i}`} segments={[{ type: 'balltransfer', points: transfer.points }]} color={BALL_LINE_COLOR} />
             ))}
 
-            {editor.mode === 'drag' && ballDisplayPosition && (
-              <BallToken
-                position={ballDisplayPosition}
-                radius={editor.ballRadius}
-                isDragging={!!editor.ballGesture}
-                onDragStart={(e) => startStroke(e, 'ball')}
-              />
-            )}
-          </Layer>
-        </Stage>
-      </CourtFade>
+          {editor.ballGesture && editor.ballGesture.length > 1 && (
+            <RouteLine segments={[{ type: 'balltransfer', points: editor.ballGesture }]} color={BALL_LINE_COLOR} />
+          )}
+
+          {/* Live preview of the segment currently being dragged out */}
+          {editor.drawGesture &&
+            (() => {
+              const player = editor.rawPlayers.find((p) => p.id === editor.drawGesture!.playerId)
+              if (!player) return null
+              // Drag mode infers the style from possession rather than the picker.
+              const previewType =
+                editor.mode === 'drag'
+                  ? editor.ballHolderId === player.id
+                    ? 'carry'
+                    : 'motion'
+                  : editor.lineType
+              return (
+                <RouteLine
+                  segments={[{ type: previewType, points: editor.drawGesture.points }]}
+                  color={TEAM_COLOR[player.team]}
+                />
+              )
+            })()}
+        </Layer>
+
+        {/* This layer is the whole of "anywhere but the players and the ball":
+            it keeps listening, so a press on a token is a route and a press on
+            the ball is a throw, and everything that misses them falls through to
+            the Stage as ink. The consequence is that a stroke can't begin on top
+            of a player — see the README's known gaps. */}
+        <Layer>
+          {/* Drop targets, only while the ball is actually in hand */}
+          {editor.ballGesture &&
+            editor.players
+              .filter((p) => p.id !== editor.ballHolderId)
+              .map((p) => (
+                <Circle
+                  key={`catch-${p.id}`}
+                  x={p.x}
+                  y={p.y}
+                  radius={passCatchRadius(editor.playerRadius)}
+                  fill={ballHoverId === p.id ? CATCH_FILL_ACTIVE : CATCH_FILL}
+                  listening={false}
+                />
+              ))}
+
+          {/* The mirror of the above: with the ball on the floor, dragging a
+              player shows where they have to finish to pick it up. */}
+          {editor.drawGesture && editor.ballLoosePos && (
+            <Circle
+              x={editor.ballLoosePos.x}
+              y={editor.ballLoosePos.y}
+              radius={passCatchRadius(editor.playerRadius)}
+              fill={ballPickupHover ? CATCH_FILL_ACTIVE : CATCH_FILL}
+              listening={false}
+            />
+          )}
+
+          {editor.players.map((player) => (
+            <PlayerToken
+              key={player.id}
+              player={player}
+              isSelected={editor.selectedPlayerId === player.id}
+              hasBall={editor.ballHolderId === player.id}
+              mode={editor.mode}
+              courtType={editor.courtType}
+              radius={editor.playerRadius}
+              scale={scale}
+              onSelect={handleTokenTap}
+              onMove={editor.movePlayer}
+              onDragStateChange={() => {}}
+              onDrawStart={(e) => startStroke(e, 'player', player.id)}
+            />
+          ))}
+
+          {editor.mode === 'drag' && ballDisplayPosition && (
+            <BallToken
+              position={ballDisplayPosition}
+              radius={editor.ballRadius}
+              isDragging={!!editor.ballGesture}
+              onDragStart={(e) => startStroke(e, 'ball')}
+            />
+          )}
+        </Layer>
+      </Stage>
 
       {swapMenuFor && (
         <PlayerSwapMenu

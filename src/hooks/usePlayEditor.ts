@@ -267,9 +267,6 @@ type PendingErase =
   | { kind: 'marks'; marks: FreeDrawMark[] }
   | ({ kind: 'restart' | 'record' | 'replace' } & BankedBoard)
 
-/** How long the starting formation is held when Play brings up the other court, fade included. */
-const NEW_COURT_HOLD_SECONDS = 0.6
-
 /** Stands in for a name while the last recording hasn't got one. */
 const LAST_RECORDING = 'Last recording'
 
@@ -1785,13 +1782,11 @@ export function usePlayEditor() {
       clock.pause()
       return
     }
-    // A different court is a lot to take in at once, so show who starts where first.
-    const isNewCourt = !watching && take?.play.courtType !== courtType
     if (!watching) openTake()
     setPendingErase(null)
     setIsNaming(false)
-    clock.play(isNewCourt ? NEW_COURT_HOLD_SECONDS : 0)
-  }, [canPlay, isPlaying, watching, take, courtType, openTake, clock])
+    clock.play()
+  }, [canPlay, isPlaying, watching, openTake, clock])
 
   /** Opens a play from the gallery at its starting formation. */
   const watchSaved = useCallback(
