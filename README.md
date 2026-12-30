@@ -131,8 +131,10 @@ calls a function it exposes.
 - **Record and play back.** Record, draw, Stop, Play. Playback is tidied: one
   action after another in the order drawn, pauses removed, lines and pen marks
   drawing themselves in as they happen.
-  - Play also replays a board that was never recorded — everything since the last
-    R (up to 30 movements) — in case Record was forgotten.
+  - Only Record makes a play. Play shows the last recording (or the gallery play
+    on screen), never unrecorded moves on the board.
+  - If the board has changed since the recording, Play opens it in the viewing bar
+    and gold frame, like a gallery play, so the new setup is safe underneath.
   - R while recording restarts the take from its starting formation.
   - The last recording is kept, even unsaved, until the next one replaces it, and
     a recording cut short by a reload is recovered.

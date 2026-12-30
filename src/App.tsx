@@ -41,7 +41,7 @@ export default function App() {
     onToggleRecord: editor.toggleRecord,
     onTogglePlay: editor.togglePlay,
   }
-  /** Set while a gallery play is on screen, which gets a bar of its own. */
+  /** Set while a play is held on screen over the live board, which gets a bar of its own. */
   const viewing =
     editor.watching?.source === 'saved'
       ? {
@@ -57,7 +57,10 @@ export default function App() {
   // which is where the extra court size actually comes from. Session-only on
   // purpose — starting a session with every control hidden would strand anyone
   // who collapsed it and forgot.
-  const [isBarCollapsed, setIsBarCollapsed] = useState(false)
+  const [isBarHidden, setIsBarHidden] = useState(false)
+  // Play still works with the bar hidden, and can open a play that needs the
+  // viewing bar to get out of. The bar hides itself again on the way back.
+  const isBarCollapsed = isBarHidden && !viewing
   // Dismissing costs nothing: the waiting worker activates by itself the next
   // time the app is fully closed and reopened. So "Later" means the rest of this
   // session rather than a snooze — a timed reminder's only real effect would be
@@ -102,7 +105,6 @@ export default function App() {
       {/* Collapsed, the bar is not rendered at all — its only surviving control
           is the toggle, and that moves inside <main> as an overlay so it costs
           the court no layout space in either dimension. */}
-      {/* No collapsed form: the gallery only opens from the expanded bar. */}
       {viewing && (
         <ViewingBar
           viewing={viewing}
@@ -114,7 +116,7 @@ export default function App() {
       )}
       {!viewing && !isBarCollapsed && (
         <TopBar
-          onToggleCollapse={() => setIsBarCollapsed((v) => !v)}
+          onToggleCollapse={() => setIsBarHidden((v) => !v)}
           courtType={editor.courtType}
           onCourtTypeChange={editor.setCourtType}
           onOpenRoster={openRoster}
@@ -165,7 +167,7 @@ export default function App() {
             <CollapseToggle
               isCollapsed
               variant="floating"
-              onToggleCollapse={() => setIsBarCollapsed((v) => !v)}
+              onToggleCollapse={() => setIsBarHidden((v) => !v)}
             />
             <div className="absolute z-10 flex gap-2 top-[max(0.25rem,env(safe-area-inset-top))] right-[max(0.25rem,env(safe-area-inset-right))]">
               <Transport {...transport} variant="floating" />

@@ -11,7 +11,7 @@ const PRIMARY = 'pointer-events-auto min-h-[40px] px-4 rounded-full bg-accent te
 const SECONDARY = 'pointer-events-auto min-h-[40px] px-3 rounded-full text-court-line/80 shrink-0'
 
 /**
- * The offer to name and save the replay on screen. Never has to be answered.
+ * The offer to name and save the last recording. Never has to be answered.
  *
  * In the bottom corner rather than up with the other pills because it has no
  * timeout: the top of the half court is the basket and the bottom middle is where
@@ -32,7 +32,7 @@ export default function ReplayPill({ editor }: { editor: Editor }) {
 
   return (
     <div className={`${PILL} bottom-2 right-2 pointer-events-none pl-4 pr-1.5 py-1.5`}>
-      <span className="truncate">{watching?.source === 'board' ? 'Not recorded' : 'Play recorded'}</span>
+      <span className="truncate">Play recorded</span>
       <button className={PRIMARY} onClick={() => editor.setIsNaming(true)}>
         Save
       </button>

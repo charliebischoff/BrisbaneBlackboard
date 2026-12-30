@@ -48,6 +48,7 @@ import {
   Formation,
   hasActions,
   isDrawable,
+  isSameFormation,
   linesAt,
   playersAt,
   ReadyPlay,
@@ -203,13 +204,15 @@ function buildDefaultPlayers(courtType: CourtType): Player[] {
  * A play being watched instead of the live board. The live board sits untouched
  * underneath, which is what makes leaving free: there is nothing to restore.
  *
- * - take: the last recording
- * - board: the live board itself, replayed without having been recorded
- * - saved: opened from the gallery
+ * - take: the last recording, with the live board still at its start. Touching a
+ *   player carries on from it.
+ * - saved: held still in the viewing bar, because there is a different board to
+ *   go back to. Anything from the gallery, and the last recording once the board
+ *   has moved on.
  */
 interface Watching {
   play: ReadyPlay
-  source: 'take' | 'board' | 'saved'
+  source: 'take' | 'saved'
 }
 
 /** Tenths of a court unit. Raw pointer quotients are ~3x the bytes for nothing visible. */
@@ -263,6 +266,9 @@ type PendingErase =
     }
   | { kind: 'marks'; marks: FreeDrawMark[] }
   | ({ kind: 'restart' | 'record' | 'replace' } & BankedBoard)
+
+/** Stands in for a name while the last recording hasn't got one. */
+const LAST_RECORDING = 'Last recording'
 
 export function usePlayEditor() {
   const [courtType, setCourtTypeRaw] = useState<CourtType>('half')
@@ -353,11 +359,10 @@ export function usePlayEditor() {
     return lastTakeStore.set(next)
   }, [])
   /**
-   * Which replay the screen is offering to save. Named rather than a plain yes/no
-   * so an offer can only ever file the play it was made about. Withdrawn as soon
-   * as the coach moves on; the gallery still has the last recording.
+   * Whether the screen is offering to save the last recording. Withdrawn as soon
+   * as the coach moves on; the gallery still has it.
    */
-  const [offer, setOffer] = useState<'take' | 'board' | null>(null)
+  const [isOffered, setIsOffered] = useState(false)
   /** True while the name is being typed. The court holds still for it. */
   const [isNaming, setIsNaming] = useState(false)
   /** What has been typed so far, kept if the coach stops to watch the play again. */
@@ -376,14 +381,10 @@ export function usePlayEditor() {
     lastTakeStore.set({ play: recovered, saved: false })
     lastTakeStore.setDraft(null)
     setBallHint('Recording was interrupted. Press Play to see what was kept')
-    setOffer('take')
+    setIsOffered(true)
   }, [recovered])
 
-  const offerSave =
-    !isRecording &&
-    (offer === 'board'
-      ? watching?.source === 'board'
-      : offer === 'take' && !!take && !take.saved && watching?.source !== 'board')
+  const offerSave = !isRecording && isOffered && !!take && !take.saved
 
   useEffect(() => {
     if (offerSave) return
@@ -551,7 +552,7 @@ export function usePlayEditor() {
     // A recording is one play on one court.
     if (isRecording) return
     leaveWatch()
-    setOffer(null)
+    setIsOffered(false)
     // Watching a play from the other court, then tapping your own court's tab:
     // leaving was the whole request.
     if (type === courtType) return
@@ -990,10 +991,10 @@ export function usePlayEditor() {
 
   // Moving on is the answer to "save this?". The take itself is kept regardless.
   useEffect(() => {
-    if (canUndoLastAction && !watching) setOffer(null)
+    if (canUndoLastAction && !watching) setIsOffered(false)
   }, [canUndoLastAction, watching])
 
-  /** The live board as a play: where everyone started, and everything drawn since. */
+  /** The recording in progress as a play: where everyone started, and everything drawn since. */
   const snapshot = useCallback((): Play => {
     const now = new Date().toISOString()
     const line = <L extends { points: Point[] }>(l: L): L => ({ ...l, points: l.points.map(tenth) })
@@ -1002,12 +1003,7 @@ export function usePlayEditor() {
       name: '',
       createdAt: now,
       updatedAt: now,
-      players: players.map((p) => {
-        // Where their first stroke sets off from, not the stored spot: on a long
-        // unrecorded board the oldest lines have been pruned, and the two differ.
-        const first = routes.find((r) => r.playerId === p.id)?.segments[0]?.points[0]
-        return { ...p, ...tenth(first ?? p) }
-      }),
+      players: players.map((p) => ({ ...p, ...tenth(p) })),
       routes: routes.map((r) => ({ ...r, segments: r.segments.map(line) })),
       courtType,
       ballHolderId,
@@ -1191,12 +1187,6 @@ export function usePlayEditor() {
         }
         setGesture({ kind, press, moved: false, points: [press], isRefused: true })
         return true
-      }
-      if (watching?.source === 'board') {
-        leaveWatch()
-        // Paused partway, the token under the finger is not where the live board
-        // has it. This press brings the board back; the next one draws on it.
-        if (playbackT < 1) return false
       }
 
       let start = press
@@ -1580,7 +1570,7 @@ export function usePlayEditor() {
     // live free-draw undo for a press that changed nothing. Same guard the
     // eraser has.
     // Marks that have aged off count as something: they can't be seen, but would
-    // still turn up in a replay of an apparently blank board.
+    // still leave Undo lit on an apparently blank board.
     const agedMarks = marks.filter((m) => m.seq < visibleFloor)
     if (routes.length === 0 && ballTransfers.length === 0 && agedMarks.length === 0) return
     // The erase button is a single large tap with no confirm, so bank enough to
@@ -1691,13 +1681,12 @@ export function usePlayEditor() {
   const startRecording = useCallback(() => {
     // Recording again after watching usually means "that wasn't right", so it
     // starts from the play's own formation rather than wherever it finished.
-    if (watching && watching.source !== 'board') {
+    if (watching) {
       adoptWatched(0)
       // Undoing this has to end the recording as well as bring the board back.
       setPendingErase((prev) => (prev?.kind === 'replace' ? { ...prev, kind: 'record' } : prev))
     } else {
       const bank = bankBoard()
-      leaveWatch()
       layOut({
         players: players.map((p) => ({ ...p, ...(restingPositions.get(p.id) ?? {}) })),
         ballHolderId,
@@ -1707,13 +1696,12 @@ export function usePlayEditor() {
       if (hasActions(bank.board)) setPendingErase({ kind: 'record', ...bank })
     }
     removedRef.current = []
-    setOffer(null)
+    setIsOffered(false)
     setIsRecording(true)
   }, [
     watching,
     adoptWatched,
     bankBoard,
-    leaveWatch,
     layOut,
     players,
     restingPositions,
@@ -1738,7 +1726,7 @@ export function usePlayEditor() {
     layOut(formationAt(play, buildTimeline(play), 0, currentBallRadius))
     resetClock()
     setWatching({ play, source: 'take' })
-    setOffer('take')
+    setIsOffered(true)
     if (!isKept) setBallHint('Storage is full: this recording will be lost when the app closes')
   }, [routes, ballTransfers, marks, snapshot, layOut, currentBallRadius, resetClock, keepTake])
 
@@ -1747,12 +1735,46 @@ export function usePlayEditor() {
     if (isRecording) lastTakeStore.setDraft(canUndoLastAction ? snapshot() : null)
   }, [isRecording, canUndoLastAction, snapshot])
 
-  const canPlay = !isRecording && (!!watching || canUndoLastAction || !!take)
+  const canPlay = !isRecording && (!!watching || !!take)
 
   /**
-   * One button for all of it: whatever is being watched, else whatever is on the
-   * board, else the last recording. The middle case is the safety net — a coach
-   * who forgot to press Record can still play back everything since the last R.
+   * Puts the last recording on screen. Straight after Stop the board is still at
+   * the play's start, so nothing is lost if a touch carries on from it. Once the
+   * coach has set up something else, one stray touch would cost that, so it opens
+   * held still, with the board waiting underneath.
+   */
+  const openTake = useCallback(() => {
+    if (!take) return
+    const play = readyPlay(take.play, DEFAULT_BALL_OFFSET)
+    const isUntouched =
+      courtType === play.courtType &&
+      !canUndoLastAction &&
+      isSameFormation(
+        { players, ballHolderId, ballOffset, ballLoosePos },
+        formationAt(play, buildTimeline(play), 0, currentBallRadius),
+      )
+    resetClock()
+    setIsOffered(true)
+    setWatching(
+      isUntouched
+        ? { play, source: 'take' }
+        : { play: { ...play, name: LAST_RECORDING }, source: 'saved' },
+    )
+  }, [
+    take,
+    courtType,
+    canUndoLastAction,
+    players,
+    ballHolderId,
+    ballOffset,
+    ballLoosePos,
+    currentBallRadius,
+    resetClock,
+  ])
+
+  /**
+   * Whatever is being watched, else the last recording. Never the live board:
+   * only Record makes a play.
    */
   const togglePlay = useCallback(() => {
     if (!canPlay) return
@@ -1760,27 +1782,18 @@ export function usePlayEditor() {
       clock.pause()
       return
     }
-    if (!watching) {
-      const board = canUndoLastAction
-      resetClock()
-      setWatching(
-        board
-          ? { play: readyPlay(snapshot(), DEFAULT_BALL_OFFSET), source: 'board' }
-          : { play: readyPlay(take!.play, DEFAULT_BALL_OFFSET), source: 'take' },
-      )
-      setOffer(board ? 'board' : 'take')
-    }
+    if (!watching) openTake()
     setPendingErase(null)
     setIsNaming(false)
     clock.play()
-  }, [canPlay, isPlaying, watching, canUndoLastAction, snapshot, take, clock, resetClock])
+  }, [canPlay, isPlaying, watching, openTake, clock])
 
   /** Opens a play from the gallery at its starting formation. */
   const watchSaved = useCallback(
     (play: Play) => {
       resetClock()
       setPendingErase(null)
-      setOffer(null)
+      setIsOffered(false)
       setWatching({ play: readyPlay(play, DEFAULT_BALL_OFFSET), source: 'saved' })
     },
     [resetClock],
@@ -1794,9 +1807,9 @@ export function usePlayEditor() {
     if (!take) return
     resetClock()
     setPendingErase(null)
-    setOffer('take')
+    setIsOffered(true)
     setWatching({
-      play: { ...readyPlay(take.play, DEFAULT_BALL_OFFSET), name: 'Last recording' },
+      play: { ...readyPlay(take.play, DEFAULT_BALL_OFFSET), name: LAST_RECORDING },
       source: 'saved',
     })
   }, [take, resetClock])
@@ -1804,16 +1817,13 @@ export function usePlayEditor() {
   /** Files the replay on offer under a name. Throws if the write fails. */
   const saveOffered = useCallback(
     (name: string) => {
-      const fromBoard = watching?.source === 'board'
       const play = watching?.play ?? take?.play
       // Said out loud: reporting a save that never happened is the worst outcome here.
       if (!play) throw new Error('There is no play to save.')
       const now = new Date().toISOString()
       localPlayStore.save({ ...play, id: uuid(), name, createdAt: now, updatedAt: now })
-      if (!fromBoard && take) {
-        keepTake({ ...take, saved: true })
-      }
-      setOffer(null)
+      if (take) keepTake({ ...take, saved: true })
+      setIsOffered(false)
       setWatching((prev) => prev && { ...prev, play: { ...prev.play, name } })
       setBallHint(`Saved "${name}"`)
     },

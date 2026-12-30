@@ -301,6 +301,22 @@ export function formationAt(play: ReadyPlay, timeline: TimelineEvent[], t: numbe
   }
 }
 
+/**
+ * Do two formations look the same: same squad, same spots, ball in the same place?
+ * Stored plays are rounded, so a hair's difference doesn't count.
+ */
+export function isSameFormation(a: Formation, b: Formation): boolean {
+  const near = (p: Point, q: Point) => Math.hypot(p.x - q.x, p.y - q.y) < 1
+  const ball = (f: Formation) => (f.ballHolderId === null ? f.ballLoosePos : f.ballOffset)
+  const [ballA, ballB] = [ball(a), ball(b)]
+  return (
+    a.players.length === b.players.length &&
+    a.players.every((p) => b.players.some((q) => q.id === p.id && near(p, q))) &&
+    a.ballHolderId === b.ballHolderId &&
+    (ballA && ballB ? near(ballA, ballB) : !ballA && !ballB)
+  )
+}
+
 /** The play with one player replaced by another who does exactly the same things. Unchanged if it doesn't apply. */
 export function substituteInPlay<P extends Play>(play: P, outgoingId: string, incoming: RosterPlayer): P {
   const has = (id: string) => play.players.some((p) => p.id === id)

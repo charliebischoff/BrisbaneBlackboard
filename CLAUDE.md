@@ -88,8 +88,10 @@ arc length, point-at-fraction) lives in `lib/routeGeometry.ts`; keep it there, o
 of components.
 
 **Recording and watching.** The live board and a play being watched are separate.
-`watching` holds a play (`take` = last recording, `board` = the live board replayed
-unrecorded, `saved` = from the gallery) and the hook's `shown` memo is the *one*
+`watching` holds a play: `take` = the last recording while the live board is still at
+its start, so a touch carries on from it; `saved` = held still in the viewing bar,
+which is any gallery play, and the last recording too once the board differs
+(`openTake`). Only Record makes a play; unrecorded moves are never replayed. The hook's `shown` memo is the *one*
 place that picks between it and the live state; `CourtEditor` never asks. The live
 board is untouched underneath, so leaving is just `leaveWatch()`. Turning a watched
 play into the live board always goes through `adoptWatched`, which banks whatever

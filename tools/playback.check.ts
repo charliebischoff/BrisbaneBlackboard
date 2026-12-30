@@ -5,7 +5,7 @@
  *   npm run check:playback
  */
 import {
-  ballAt, buildTimeline, drawnTransfer, durationOf, substituteInPlay, flipPlay, formationAt, hasActions, holderAt, isDrawable, linesAt, playersAt, readyPlay,
+  ballAt, buildTimeline, drawnTransfer, durationOf, substituteInPlay, flipPlay, formationAt, hasActions, holderAt, isDrawable, isSameFormation, linesAt, playersAt, readyPlay,
 } from '../src/lib/playback'
 import { pathLength, pointsUpTo } from '../src/lib/routeGeometry'
 import { sortByName, suggestPlayName } from '../src/lib/storage'
@@ -152,6 +152,18 @@ check('a route emptied by undo does not', !hasActions({ routes: [{ playerId: 'a'
   eq('the floor stays the floor', substituteInPlay({ ...play, ballTransfers: [{ fromId: 'a', toId: null, points: [P(1, 1), P(2, 2)], seq: 1 }] }, 'a', sub).ballTransfers[0].toId, null)
   const edge = drawnTransfer({ fromId: 'a', toId: null, points: [P(-6, 100), P(200, 100)], seq: 1 }, 'half', 8)
   check('a pass from the edge is drawn from where the ball is seen', edge.points[0].x === 20 && edge.points[1].x === 200)
+}
+
+{
+  const at = { players: play.players, ballHolderId: 'a', ballOffset: P(20, 0), ballLoosePos: null }
+  const loose = (p: { x: number; y: number }) => ({ ...at, ballHolderId: null, ballLoosePos: p })
+  const moved = (by: number) => ({ ...at, players: at.players.map((p, i) => (i ? p : { ...p, x: p.x + by })) })
+  check('same formation, whatever the order', isSameFormation(at, { ...at, players: [...at.players].reverse() }))
+  check('rounding is not a move', isSameFormation(at, moved(0.05)))
+  check('a nudged player is', !isSameFormation(at, moved(5)))
+  check('so is a missing one', !isSameFormation(at, { ...at, players: at.players.slice(1) }))
+  check('so is the ball changing hands', !isSameFormation(at, { ...at, ballHolderId: 'b' }))
+  check('or being put down, or moved on the floor', !isSameFormation(at, loose(P(5, 5))) && !isSameFormation(loose(P(5, 5)), loose(P(50, 5))))
 }
 
 console.log('\n8. names')
