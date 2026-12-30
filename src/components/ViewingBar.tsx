@@ -68,7 +68,7 @@ function BackButton({ viewing }: { viewing: Viewing }) {
  * this has to say "this is not your board" at a glance.
  *
  * Everything that draws is gone, Record included. Play and the folder keep their
- * exact places — hence the two empty slots where roster and settings were.
+ * exact places, with flip in the slots roster and settings leave.
  */
 export default function ViewingBar({
   viewing,
@@ -84,38 +84,41 @@ export default function ViewingBar({
   onOpenPlays: () => void
 }) {
   return (
-    <header className={BAR}>
+    <header className={`${BAR} relative`}>
       <BackButton viewing={viewing} />
-      <PressButton onClick={() => onFlip('horizontal')} aria-label="Flip left to right" className={ICON_CAP}>
-        <FlipIcon axis="horizontal" />
-      </PressButton>
-      {courtType === 'full' && (
-        <PressButton onClick={() => onFlip('vertical')} aria-label="Flip top to bottom" className={ICON_CAP}>
-          <FlipIcon axis="vertical" />
-        </PressButton>
-      )}
-
-      <h1 className="hidden lg:block flex-1 min-w-0 truncate text-center text-[1.35rem] leading-[32px] uppercase tracking-wide">
-        {viewing.name}
-      </h1>
-
-      {viewing.onSave && (
-        <PressButton onClick={viewing.onSave} aria-label="Save" className={`${WORD_CAP} text-[0.55rem] ${ICON_CAP_SKIN}`}>
-          Save
-        </PressButton>
-      )}
       <PressButton onClick={viewing.onContinue} aria-label="Continue from position" className={`${WORD_CAP} ${ICON_CAP_SKIN}`}>
         <svg viewBox="0 0 24 24" className="w-4 h-4 lg:hidden" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinejoin="round">
           <path d="M4 20l1-4.500L16.500 4 20 7.500 8.500 19Z" />
         </svg>
         <span className="hidden lg:inline">Continue from position</span>
       </PressButton>
+
+      {/* Centred on the screen, and so on the court, rather than in whatever the
+          buttons leave over. The cap is twice the width of the pair on the left. */}
+      <h1 className="hidden lg:block absolute left-1/2 -translate-x-1/2 max-w-[calc(100%-46rem)] truncate text-[1.35rem] leading-[32px] uppercase tracking-wide pointer-events-none">
+        {viewing.name}
+      </h1>
+      <span aria-hidden className="hidden lg:block flex-1" />
+
+      {viewing.onSave && (
+        <PressButton onClick={viewing.onSave} aria-label="Save" className={`${WORD_CAP} text-[0.55rem] ${ICON_CAP_SKIN}`}>
+          Save
+        </PressButton>
+      )}
       <Transport {...transport} canRecord={false} />
       <PressButton onClick={onOpenPlays} aria-label="Saved plays" className={ICON_CAP}>
         <PlaysIcon />
       </PressButton>
-      <span aria-hidden className={`${ICON_CAP} invisible hidden lg:flex`} />
-      <span aria-hidden className={`${ICON_CAP} invisible hidden lg:flex`} />
+      <PressButton onClick={() => onFlip('horizontal')} aria-label="Flip left to right" className={ICON_CAP}>
+        <FlipIcon axis="horizontal" />
+      </PressButton>
+      {courtType === 'full' ? (
+        <PressButton onClick={() => onFlip('vertical')} aria-label="Flip top to bottom" className={ICON_CAP}>
+          <FlipIcon axis="vertical" />
+        </PressButton>
+      ) : (
+        <span aria-hidden className={`${ICON_CAP} invisible hidden lg:flex`} />
+      )}
     </header>
   )
 }
