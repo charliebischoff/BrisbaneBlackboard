@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { usePlayEditor } from './hooks/usePlayEditor'
 import CourtEditor from './components/CourtEditor'
+import ViewingBar, { ViewingFrame } from './components/ViewingBar'
 import TopBar, { CollapseToggle, Transport } from './components/TopBar'
 import RosterModal from './components/RosterModal'
 import SettingsModal from './components/SettingsModal'
@@ -40,6 +41,17 @@ export default function App() {
     onToggleRecord: editor.toggleRecord,
     onTogglePlay: editor.togglePlay,
   }
+  /** Set while a gallery play is on screen, which gets a bar of its own. */
+  const viewing =
+    editor.watching?.source === 'saved'
+      ? {
+          name: editor.watching.name,
+          nudge: editor.nudge,
+          onBack: editor.leaveWatch,
+          onContinue: editor.continueFromWatched,
+          onSave: editor.offerSave ? () => editor.setIsNaming(true) : null,
+        }
+      : null
   // Lives here rather than inside TopBar because collapsing is not just about
   // the bar: it also flips the root layout axis and drops the court's padding,
   // which is where the extra court size actually comes from. Session-only on
@@ -90,7 +102,17 @@ export default function App() {
       {/* Collapsed, the bar is not rendered at all — its only surviving control
           is the toggle, and that moves inside <main> as an overlay so it costs
           the court no layout space in either dimension. */}
-      {!isBarCollapsed && (
+      {/* No collapsed form: the gallery only opens from the expanded bar. */}
+      {viewing && (
+        <ViewingBar
+          viewing={viewing}
+          courtType={editor.courtType}
+          onFlip={editor.flipBoard}
+          transport={transport}
+          onOpenPlays={() => setIsPlaysOpen(true)}
+        />
+      )}
+      {!viewing && !isBarCollapsed && (
         <TopBar
           onToggleCollapse={() => setIsBarCollapsed((v) => !v)}
           courtType={editor.courtType}
@@ -104,7 +126,6 @@ export default function App() {
           onFlip={editor.flipBoard}
           isRecording={editor.isRecording}
           isWatchingTake={editor.watching?.source === 'take'}
-          isBoardLocked={editor.watching?.source === 'saved'}
           transport={transport}
           onOpenPlays={() => setIsPlaysOpen(true)}
         />
@@ -155,6 +176,8 @@ export default function App() {
         {editor.isRecording && (
           <div aria-hidden className="absolute inset-0 z-10 border-4 border-record pointer-events-none" />
         )}
+
+        {viewing && <ViewingFrame name={viewing.name} />}
 
         <ReplayPill editor={editor} />
 

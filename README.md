@@ -58,6 +58,7 @@ src/
     Toolbar.tsx               — court type, mode, line type, playback controls
     RosterManager.tsx          — add/edit/remove players, put them on court
     PlaysGallery.tsx            — saved plays as diagrams: open, preview, edit
+    ViewingBar.tsx                — the bar and gold frame while a gallery play is open
     PressButton.tsx              — a button that works with a palm on the screen
     PlayDiagram.tsx              — one play drawn small, still or at a moment
     ReplayPill.tsx                — save / back to board, under a replay
@@ -139,7 +140,9 @@ calls a function it exposes.
     Undo. A substitution made after Stop carries into the last recording.
 - **Plays gallery** — saved plays as diagrams, A–Z. Tap one to put it on the
   court; the ▶ on a card previews it in place, one at a time. Rename and delete
-  are behind Edit. Opening a play leaves the live board waiting underneath.
+  are behind Edit. Opening a play swaps the tools for a viewing bar and a gold
+  frame, with the live board waiting underneath: go back to it, or continue from
+  the position on screen.
   Persisted to localStorage (capped at 100 plays).
 - Touch-friendly, sized for iPad.
 - Installable as a PWA — real service worker via `vite-plugin-pwa`

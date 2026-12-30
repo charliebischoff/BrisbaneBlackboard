@@ -228,6 +228,8 @@ interface Gesture {
   /** True once the finger has travelled far enough to mean it. */
   moved: boolean
   points: Point[]
+  /** A press on a gallery play. Nothing is drawn; if it moves, the way out is pointed at instead. */
+  isRefused?: boolean
 }
 
 /** The live board whole, including the other court's, so replacing it can be undone. */
@@ -361,6 +363,8 @@ export function usePlayEditor() {
   /** What has been typed so far, kept if the coach stops to watch the play again. */
   const [draftName, setDraftName] = useState<string | null>(null)
   const [watching, setWatching] = useState<Watching | null>(null)
+  /** Counts attempts to move something in a gallery play, so the way out can draw the eye. */
+  const [nudge, setNudge] = useState(0)
   const [speed, setSpeed] = useState(1) // 0.5x - 2x
 
   const watchTimeline = useMemo(() => (watching ? buildTimeline(watching.play) : []), [watching])
@@ -1176,9 +1180,18 @@ export function usePlayEditor() {
 
       // Watching isn't authoring, and nor is typing a name.
       if (isPlaying || (isNaming && offerSave)) return false
-      // A gallery play takes the explicit "Draw on it" button instead: a stray
-      // palm there would cost the board underneath.
-      if (watching?.source === 'saved') return false
+      // A gallery play takes the explicit "Continue from position" button instead:
+      // a stray palm there would cost the board underneath. Grabbing a piece is
+      // clearly an attempt to move it, but a tap on bare court is a coach pointing
+      // at something, so that has to become a drag first.
+      if (watching?.source === 'saved') {
+        if (kind !== 'mark') {
+          setNudge((n) => n + 1)
+          return false
+        }
+        setGesture({ kind, press, moved: false, points: [press], isRefused: true })
+        return true
+      }
       if (watching?.source === 'board') {
         leaveWatch()
         // Paused partway, the token under the finger is not where the live board
@@ -1221,6 +1234,11 @@ export function usePlayEditor() {
       const live = gestureRef.current
       if (!live) return
       if (!live.moved && Math.hypot(x - live.press.x, y - live.press.y) < MIN_GESTURE_LENGTH) return
+      if (live.isRefused) {
+        setGesture(null)
+        setNudge((n) => n + 1)
+        return
+      }
       const last = live.points[live.points.length - 1]
       const step = Math.hypot(x - last.x, y - last.y)
       if (live.moved && step < (isFinal ? 0.1 : MIN_POINT_SPACING)) return
@@ -2018,11 +2036,12 @@ export function usePlayEditor() {
     wasStroke: () => wasStrokeRef.current,
     /** Which kind of play is on screen instead of the live board, and its name if it has one. */
     watching: watching && { source: watching.source, name: watching.play.name },
+    nudge,
     watchSaved,
     watchTake,
     leaveWatch,
     /** Turns the play on screen, as it stands, into the live board. */
-    drawOnWatched: () => adoptWatched(playbackT),
+    continueFromWatched: () => adoptWatched(playbackT),
     take,
     /** True while the replay on screen, or the recording just made, is unsaved. */
     offerSave,

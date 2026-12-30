@@ -13,8 +13,6 @@ interface Props {
   canUndoLastAction: boolean
   onFlip: (axis: FlipAxis) => void
   isRecording: boolean
-  /** A gallery play is on screen — the board tools have nothing to act on. */
-  isBoardLocked: boolean
   /** The last recording is on screen. Its lines aren't the board's, so there is nothing to erase. */
   isWatchingTake: boolean
   transport: TransportProps
@@ -30,7 +28,7 @@ interface Props {
  * anything near black vanishes into the bar and the button reads flat. Pressing
  * removes the face and drops the cap onto it, which is the whole affordance.
  */
-const CAP =
+export const CAP =
   'rounded-md text-ink-900 flex items-center justify-center ' +
   // The press drop must equal the side face's depth or the cap won't seat
   // flush — so the 2px/3px split has to track the shadow split below.
@@ -47,8 +45,8 @@ const CAP =
 // court's set of caps overruns a 1080px iPad at the wider size.
 const ICON_CAP_SHAPE = `${CAP} w-[24px] h-[24px] lg:w-[52px] min-[1140px]:w-[64px] lg:h-[32px] disabled:opacity-30`
 /** The resting skin every momentary cap wears: white top, grey side face. */
-const ICON_CAP_SKIN = 'shadow-[0_2px_0_#9aa0ab] lg:shadow-[0_3px_0_#9aa0ab] bg-white'
-const ICON_CAP = `${ICON_CAP_SHAPE} ${ICON_CAP_SKIN}`
+export const ICON_CAP_SKIN = 'shadow-[0_2px_0_#9aa0ab] lg:shadow-[0_3px_0_#9aa0ab] bg-white'
+export const ICON_CAP = `${ICON_CAP_SHAPE} ${ICON_CAP_SKIN}`
 
 /**
  * The court tabs are caps too, so the bar reads as one set of controls. Only
@@ -64,7 +62,7 @@ const ICON_CAP = `${ICON_CAP_SHAPE} ${ICON_CAP_SKIN}`
 const TAB_CAP =
   `${CAP} w-[24px] h-[24px] text-[0.6rem] lg:w-[92px] lg:h-auto lg:min-h-[32px] ` +
   `lg:px-3 lg:text-[1rem] leading-none uppercase tracking-wide disabled:opacity-30`
-const TAB_ACTIVE = 'bg-accent shadow-[0_2px_0_#a8763a] lg:shadow-[0_3px_0_#a8763a]'
+export const TAB_ACTIVE = 'bg-accent shadow-[0_2px_0_#a8763a] lg:shadow-[0_3px_0_#a8763a]'
 const TAB_IDLE = 'bg-white shadow-[0_2px_0_#9aa0ab] lg:shadow-[0_3px_0_#9aa0ab]'
 
 const TABS: { value: CourtType; label: string; short: string }[] = [
@@ -85,7 +83,7 @@ function RosterIcon() {
 }
 
 /** Two arrows meeting a dashed mirror line — the axis the board folds across. */
-function FlipIcon({ axis }: { axis: FlipAxis }) {
+export function FlipIcon({ axis }: { axis: FlipAxis }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -228,8 +226,13 @@ export function Transport({
   canPlay,
   onToggleRecord,
   onTogglePlay,
+  canRecord = true,
   variant = 'bar',
-}: TransportProps & { variant?: 'bar' | 'floating' }) {
+}: TransportProps & {
+  /** False while viewing a gallery play, where there is no board to record. */
+  canRecord?: boolean
+  variant?: 'bar' | 'floating'
+}) {
   const floating = variant === 'floating'
   const shape = floating
     ? 'rounded-md text-ink-900 flex items-center justify-center transition-all duration-75 ' +
@@ -242,20 +245,22 @@ export function Transport({
   const ready = floating ? 'bg-accent' : TAB_ACTIVE
   return (
     <>
-      <PressButton
-        onClick={onToggleRecord}
-        aria-pressed={isRecording}
-        aria-label={isRecording ? 'Stop recording' : 'Record a play'}
-        className={`${shape} ${isRecording ? live : idle}`}
-      >
-        <svg viewBox="0 0 24 24" className="w-4 h-4 lg:w-5 lg:h-5" fill="currentColor">
-          {isRecording ? (
-            <rect x="5" y="5" width="14" height="14" rx="1.5" />
-          ) : (
-            <circle cx="12" cy="12" r="8" className="text-record" />
-          )}
-        </svg>
-      </PressButton>
+      {canRecord && (
+        <PressButton
+          onClick={onToggleRecord}
+          aria-pressed={isRecording}
+          aria-label={isRecording ? 'Stop recording' : 'Record a play'}
+          className={`${shape} ${isRecording ? live : idle}`}
+        >
+          <svg viewBox="0 0 24 24" className="w-4 h-4 lg:w-5 lg:h-5" fill="currentColor">
+            {isRecording ? (
+              <rect x="5" y="5" width="14" height="14" rx="1.5" />
+            ) : (
+              <circle cx="12" cy="12" r="8" className="text-record" />
+            )}
+          </svg>
+        </PressButton>
+      )}
       <PressButton
         onClick={onTogglePlay}
         disabled={!canPlay}
@@ -271,7 +276,7 @@ export function Transport({
 }
 
 /** A folder — the saved plays. A grid of cards read as a menu. */
-function PlaysIcon() {
+export function PlaysIcon() {
   return (
     <svg viewBox="0 0 24 24" className="w-4 h-4 lg:w-5 lg:h-5" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinejoin="round">
       <path d="M3 18.5v-13A1.5 1.5 0 0 1 4.5 4H9l2.5 3h8A1.5 1.5 0 0 1 21 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5Z" />
@@ -292,6 +297,40 @@ function SettingsIcon() {
 }
 
 /**
+ * Two shapes, one markup. At `lg` this is the horizontal bar it has always
+ * been: no fixed height, the 32px caps set it, and the padding holds
+ * everything clear of the screen edge — on a tablet the very top few pixels
+ * are the hardest place to hit accurately. `pb-1` also leaves room for the
+ * caps' 3px side face, which box-shadow draws outside the layout box.
+ *
+ * Below `lg` it becomes a narrow side rail instead. A landscape phone is
+ * 2.17:1 while the half court is wider than tall but not by much, so height
+ * is the scarce dimension and width is going spare — putting the chrome in
+ * the spare one buys the court real estate. Two columns because the rail
+ * carries 8 slots in either court mode, and one column of them would run off
+ * a 402px screen.
+ *
+ * The width is derived, not chosen: 24 + 4 gap + 24 + 4 right padding = 56,
+ * plus the left padding on top rather than carved out of it. Writing a flat
+ * 52px here is what made the two columns overlap — `grid-cols-2` gives
+ * minmax(0,1fr) tracks, so fixed-width caps bleed past them rather than
+ * widening the grid. padding-left floors at 4px but yields to the landscape
+ * notch, which sits exactly where the rail does, hence the max() in both
+ * places. Every small-screen value is reset at `lg:`.
+ */
+export const BAR =
+  'shrink-0 bg-black font-display text-court-line overflow-y-auto ' +
+  'grid content-start gap-1 pb-1 pr-1 ' +
+  // A floor of 8px above the first row rather than 4: the very top edge of
+  // a tablet is the least accurate place to tap, and the caps sat close
+  // enough to it that a high press missed. Yields to the notch inset where
+  // that is larger, same as the left edge below.
+  '[padding-top:max(0.5rem,env(safe-area-inset-top))] ' +
+  '[padding-left:max(0.25rem,env(safe-area-inset-left))] ' +
+  'grid-cols-2 w-[calc(56px+max(0.25rem,env(safe-area-inset-left)))] ' +
+  'lg:flex lg:items-center lg:w-auto lg:gap-3 lg:pl-3.5 lg:pr-2'
+
+/**
  * The app's only chrome: board tools on the left, court tabs in the middle, and
  * on the right Record, Play, saved plays, roster and settings. Modes and line
  * types from the old sidebar are still hidden.
@@ -307,47 +346,13 @@ export default function TopBar({
   canUndoLastAction,
   onFlip,
   isRecording,
-  isBoardLocked,
   isWatchingTake,
   transport,
   onOpenPlays,
   onToggleCollapse,
 }: Props) {
   return (
-    // Two shapes, one markup. At `lg` this is the horizontal bar it has always
-    // been: no fixed height, the 32px caps set it, and the padding holds
-    // everything clear of the screen edge — on a tablet the very top few pixels
-    // are the hardest place to hit accurately. `pb-1` also leaves room for the
-    // caps' 3px side face, which box-shadow draws outside the layout box.
-    //
-    // Below `lg` it becomes a narrow side rail instead. A landscape phone is
-    // 2.17:1 while the half court is wider than tall but not by much, so height
-    // is the scarce dimension and width is going spare — putting the chrome in
-    // the spare one buys the court real estate. Two columns because the rail
-    // carries 8 slots in either court mode, and one column of them would run off
-    // a 402px screen.
-    //
-    // The width is derived, not chosen: 24 + 4 gap + 24 + 4 right padding = 56,
-    // plus the left padding on top rather than carved out of it. Writing a flat
-    // 52px here is what made the two columns overlap — `grid-cols-2` gives
-    // minmax(0,1fr) tracks, so fixed-width caps bleed past them rather than
-    // widening the grid. padding-left floors at 4px but yields to the landscape
-    // notch, which sits exactly where the rail does, hence the max() in both
-    // places. Every small-screen value is reset at `lg:`.
-    <header
-      className={
-        'shrink-0 bg-black font-display text-court-line overflow-y-auto ' +
-        'grid content-start gap-1 pb-1 pr-1 ' +
-        // A floor of 8px above the first row rather than 4: the very top edge of
-        // a tablet is the least accurate place to tap, and the caps sat close
-        // enough to it that a high press missed. Yields to the notch inset where
-        // that is larger, same as the left edge below.
-        '[padding-top:max(0.5rem,env(safe-area-inset-top))] ' +
-        '[padding-left:max(0.25rem,env(safe-area-inset-left))] ' +
-        'grid-cols-2 w-[calc(56px+max(0.25rem,env(safe-area-inset-left)))] ' +
-        'lg:flex lg:items-center lg:w-auto lg:gap-3 lg:pl-3.5 lg:pr-2'
-      }
-    >
+    <header className={BAR}>
       {/* `contents` below `lg` so the caps are direct grid items of the rail;
           at `lg` these become the equal-width flanks that keep the court tabs
           optically centred in the bar.
@@ -362,18 +367,18 @@ export default function TopBar({
         <CollapseToggle isCollapsed={false} onToggleCollapse={onToggleCollapse} />
         <PressButton
           onClick={onUndoLastAction}
-          disabled={!canUndoLastAction || isBoardLocked}
+          disabled={!canUndoLastAction}
           aria-label="Undo last move"
           className={ICON_CAP}
         >
           <UndoIcon />
         </PressButton>
-        <PressButton onClick={onClearRoutes} disabled={isBoardLocked} aria-label="Erase token arrows" className={`${ICON_CAP} text-base`}>
+        <PressButton onClick={onClearRoutes} aria-label="Erase token arrows" className={`${ICON_CAP} text-base`}>
           R
         </PressButton>
         {/* Sits beside R because the two are the pair: R takes the play, this
             takes the annotation drawn over it. */}
-        <PressButton onClick={onClearMarks} disabled={isBoardLocked || isWatchingTake} aria-label="Erase free-draw lines" className={ICON_CAP}>
+        <PressButton onClick={onClearMarks} disabled={isWatchingTake} aria-label="Erase free-draw lines" className={ICON_CAP}>
           <EraserIcon />
         </PressButton>
         <PressButton onClick={() => onFlip('horizontal')} aria-label="Flip left to right" className={ICON_CAP}>
@@ -426,7 +431,7 @@ export default function TopBar({
             of the play with them. Double-tap substitutions still work. */}
         <PressButton
           onClick={onOpenRoster}
-          disabled={isRecording || isBoardLocked}
+          disabled={isRecording}
           aria-label="Roster"
           className={ICON_CAP}
         >
