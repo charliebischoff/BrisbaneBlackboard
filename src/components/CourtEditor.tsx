@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Stage, Layer, Circle } from 'react-konva'
 import Konva from 'konva'
 import Court from './Court'
@@ -37,33 +38,33 @@ function useResponsiveScale(
   courtWidth: number,
   courtHeight: number,
 ) {
-  const [scale, setScale] = useState(1)
+  const [space, setSpace] = useState<{ width: number; height: number } | null>(null)
 
-  useEffect(() => {
-    function measure() {
-      if (!containerRef.current) return
-      const { clientWidth, clientHeight } = containerRef.current
-      const s = Math.min(clientWidth / courtWidth, clientHeight / courtHeight)
-      setScale(s > 0 ? s : 1)
-    }
+  // Before paint, or the first frame shows a court of the wrong size.
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const measure = () => setSpace({ width: el.clientWidth, height: el.clientHeight })
     measure()
-    window.addEventListener('resize', measure)
+    // Rendered at once, for the same reason: the bar coming or going resizes this.
+    const remeasure = () => flushSync(measure)
+    window.addEventListener('resize', remeasure)
     // Not every container resize fires a window resize (iOS URL-bar collapse,
     // PWA display-mode changes). A stale scale isn't only cosmetic: incoming
     // pointer coordinates are divided by it, so strokes would land offset from
     // the finger.
-    const observer = new ResizeObserver(measure)
-    if (containerRef.current) observer.observe(containerRef.current)
+    const observer = new ResizeObserver(remeasure)
+    observer.observe(el)
     return () => {
-      window.removeEventListener('resize', measure)
+      window.removeEventListener('resize', remeasure)
       observer.disconnect()
     }
-    // Re-measure immediately when the court's own dimensions change (i.e.
-    // switching full/half), not just on window resize.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [courtWidth, courtHeight])
+  }, [containerRef])
 
-  return scale
+  // Worked out here rather than stored, so a change of court is never drawn at
+  // the old court's scale.
+  const scale = space ? Math.min(space.width / courtWidth, space.height / courtHeight) : 1
+  return scale > 0 ? scale : 1
 }
 
 export default function CourtEditor({ editor, onOpenRoster }: Props) {

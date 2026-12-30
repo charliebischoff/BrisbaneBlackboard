@@ -1,7 +1,10 @@
 import { Layer, Rect, Image as KonvaImage } from 'react-konva'
 import { CourtType } from '../types'
 import { COURT_DIMENSIONS, COURT_IMAGE_SIZE, COURT_IMAGE_SRC } from '../lib/court'
-import { useHTMLImage } from '../hooks/useHTMLImage'
+import { preloadImage, useHTMLImage } from '../hooks/useHTMLImage'
+
+// Both courts up front, so changing between them never waits on a picture.
+Object.values(COURT_IMAGE_SRC).forEach(preloadImage)
 
 interface Props {
   courtType: CourtType
