@@ -21,9 +21,17 @@ export interface PlayStore {
   clear(): void
 }
 
+/**
+ * Where an unreadable list is set aside. The app carries on as if there were no
+ * plays, and without this the next save would overwrite whatever could still be
+ * rescued from it by hand.
+ */
+const UNREADABLE_KEY = 'playbook.plays.v1.unreadable'
+
 function readAll(): Play[] {
+  let raw: string | null = null
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     // Plays are pulled up mid-game with no network, so a single bad record must
@@ -35,6 +43,11 @@ function readAll(): Play[] {
     )
   } catch (err) {
     console.error('Failed to read plays from localStorage', err)
+    try {
+      if (raw && !localStorage.getItem(UNREADABLE_KEY)) localStorage.setItem(UNREADABLE_KEY, raw)
+    } catch {
+      // Storage is full or blocked; there is nowhere to put it.
+    }
     return []
   }
 }
@@ -47,7 +60,7 @@ function writeAll(plays: Play[]): void {
     // hundred KB — well under the 5-10MB localStorage limit in practice —
     // but surface the error rather than silently losing a save.
     console.error('Failed to write plays to localStorage', err)
-    throw new Error('Could not save play — local storage may be full.')
+    throw new Error('Could not save. Storage may be full: delete an old play and try again.')
   }
 }
 
@@ -85,6 +98,7 @@ export const localPlayStore: PlayStore = {
 }
 
 const LAST_TAKE_KEY = 'playbook.lastTake.v1'
+const DRAFT_KEY = 'playbook.recording.v1'
 
 /** The most recent recording, kept whether or not the coach named it. */
 export interface Take {
@@ -109,12 +123,42 @@ export const lastTakeStore = {
     }
   },
 
-  /** Never throws: this is a safety net, and the take is still in memory if it fails. */
-  set(take: Take): void {
+  /** Never throws: the take is still in memory if this fails. Returns whether it was stored. */
+  set(take: Take): boolean {
+    const write = () => localStorage.setItem(LAST_TAKE_KEY, JSON.stringify(take))
     try {
-      localStorage.setItem(LAST_TAKE_KEY, JSON.stringify(take))
+      write()
+      return true
+    } catch {
+      try {
+        // Clearing the old one first makes room — and if even that isn't enough,
+        // no recording is better than reopening the app to the wrong one.
+        localStorage.removeItem(LAST_TAKE_KEY)
+        write()
+        return true
+      } catch (err) {
+        console.error('Failed to keep the last recording', err)
+        return false
+      }
+    }
+  },
+
+  /** A recording still in progress, so that losing the app doesn't lose the play. */
+  getDraft(): Play | null {
+    try {
+      const play = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? 'null') as Play | null
+      return play && typeof play === 'object' ? play : null
+    } catch {
+      return null
+    }
+  },
+
+  setDraft(play: Play | null): void {
+    try {
+      if (play) localStorage.setItem(DRAFT_KEY, JSON.stringify(play))
+      else localStorage.removeItem(DRAFT_KEY)
     } catch (err) {
-      console.error('Failed to keep the last recording', err)
+      console.error('Failed to keep the recording in progress', err)
     }
   },
 }

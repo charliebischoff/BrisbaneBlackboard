@@ -21,10 +21,6 @@ import type { BallTransfer, FreeDrawMark, PlayerRoute } from '../types'
  * One above the highest `seq` present — i.e. where the counter has to resume so
  * the next line drawn lands after everything still on the board.
  *
- * The erase paths used to ask `normalizeSequence` for this, which rebuilt every
- * route, transfer and mark array purely so the caller could read the counter off
- * the end. Same answer, no allocation, and it says what it means.
- *
  * 0 for an empty board, matching the counter's starting value.
  */
 export function nextSeqAfter(

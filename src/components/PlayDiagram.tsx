@@ -33,7 +33,7 @@ export default function PlayDiagram({ play, t }: Props) {
   const r = width * 0.034
   const stroke = width * 0.008
 
-  const lines = linesAt(ready, timeline, t ?? 1)
+  const lines = linesAt(ready, timeline, t ?? 1, r / 2)
   const players = playersAt(ready, timeline, t ?? 0)
   const ball = ballAt(ready, timeline, t ?? 0, r / 2)
   const common = { fill: 'none', strokeWidth: stroke, strokeLinecap: 'round', strokeLinejoin: 'round' } as const

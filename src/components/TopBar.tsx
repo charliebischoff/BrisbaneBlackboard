@@ -1,5 +1,6 @@
 import { CourtType } from '../types'
 import { FlipAxis } from '../lib/routeGeometry'
+import PressButton from './PressButton'
 
 interface Props {
   courtType: CourtType
@@ -14,6 +15,8 @@ interface Props {
   isRecording: boolean
   /** A gallery play is on screen — the board tools have nothing to act on. */
   isBoardLocked: boolean
+  /** The last recording is on screen. Its lines aren't the board's, so there is nothing to erase. */
+  isWatchingTake: boolean
   transport: TransportProps
   onOpenPlays: () => void
   /** Owned by App: collapsing also changes the root layout axis and the court's padding. */
@@ -239,7 +242,7 @@ export function Transport({
   const ready = floating ? 'bg-accent' : TAB_ACTIVE
   return (
     <>
-      <button
+      <PressButton
         onClick={onToggleRecord}
         aria-pressed={isRecording}
         aria-label={isRecording ? 'Stop recording' : 'Record a play'}
@@ -252,8 +255,8 @@ export function Transport({
             <circle cx="12" cy="12" r="8" className="text-record" />
           )}
         </svg>
-      </button>
-      <button
+      </PressButton>
+      <PressButton
         onClick={onTogglePlay}
         disabled={!canPlay}
         aria-label={isPlaying ? 'Pause' : 'Play'}
@@ -262,19 +265,16 @@ export function Transport({
         <svg viewBox="0 0 24 24" className="w-4 h-4 lg:w-5 lg:h-5" fill="currentColor">
           {isPlaying ? <path d="M6 4h4v16H6zM14 4h4v16h-4z" /> : <path d="M6 3.5v17L20.5 12z" />}
         </svg>
-      </button>
+      </PressButton>
     </>
   )
 }
 
-/** A grid of cards — the gallery of saved plays. */
+/** A folder — the saved plays. A grid of cards read as a menu. */
 function PlaysIcon() {
   return (
-    <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinejoin="round">
-      <rect x="3" y="4" width="7.5" height="7" rx="1" />
-      <rect x="13.5" y="4" width="7.5" height="7" rx="1" />
-      <rect x="3" y="14" width="7.5" height="7" rx="1" />
-      <rect x="13.5" y="14" width="7.5" height="7" rx="1" />
+    <svg viewBox="0 0 24 24" className="w-4 h-4 lg:w-5 lg:h-5" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinejoin="round">
+      <path d="M3 18.5v-13A1.5 1.5 0 0 1 4.5 4H9l2.5 3h8A1.5 1.5 0 0 1 21 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5Z" />
     </svg>
   )
 }
@@ -308,6 +308,7 @@ export default function TopBar({
   onFlip,
   isRecording,
   isBoardLocked,
+  isWatchingTake,
   transport,
   onOpenPlays,
   onToggleCollapse,
@@ -359,25 +360,25 @@ export default function TopBar({
           it top-left of the bar and at the head of the rail. */}
       <span className="contents lg:flex lg:items-center lg:flex-1 lg:gap-3">
         <CollapseToggle isCollapsed={false} onToggleCollapse={onToggleCollapse} />
-        <button
+        <PressButton
           onClick={onUndoLastAction}
           disabled={!canUndoLastAction || isBoardLocked}
           aria-label="Undo last move"
           className={ICON_CAP}
         >
           <UndoIcon />
-        </button>
-        <button onClick={onClearRoutes} disabled={isBoardLocked} aria-label="Erase token arrows" className={`${ICON_CAP} text-base`}>
+        </PressButton>
+        <PressButton onClick={onClearRoutes} disabled={isBoardLocked} aria-label="Erase token arrows" className={`${ICON_CAP} text-base`}>
           R
-        </button>
+        </PressButton>
         {/* Sits beside R because the two are the pair: R takes the play, this
             takes the annotation drawn over it. */}
-        <button onClick={onClearMarks} disabled={isBoardLocked} aria-label="Erase free-draw lines" className={ICON_CAP}>
+        <PressButton onClick={onClearMarks} disabled={isBoardLocked || isWatchingTake} aria-label="Erase free-draw lines" className={ICON_CAP}>
           <EraserIcon />
-        </button>
-        <button onClick={() => onFlip('horizontal')} aria-label="Flip left to right" className={ICON_CAP}>
+        </PressButton>
+        <PressButton onClick={() => onFlip('horizontal')} aria-label="Flip left to right" className={ICON_CAP}>
           <FlipIcon axis="horizontal" />
-        </button>
+        </PressButton>
         {/* Half court only has one basket, at the top — a top-to-bottom flip
             would strand the play in the empty half. Full court swaps sidelines,
             which is the SLOB case, so it earns its spot there.
@@ -391,9 +392,9 @@ export default function TopBar({
             entirely at `lg`, where the bar is a flex row and this would read as a
             hole in it. */}
         {courtType === 'full' ? (
-          <button onClick={() => onFlip('vertical')} aria-label="Flip top to bottom" className={ICON_CAP}>
+          <PressButton onClick={() => onFlip('vertical')} aria-label="Flip top to bottom" className={ICON_CAP}>
             <FlipIcon axis="vertical" />
-          </button>
+          </PressButton>
         ) : (
           <span aria-hidden className={`${ICON_CAP} invisible lg:hidden`} />
         )}
@@ -402,7 +403,7 @@ export default function TopBar({
       {TABS.map((tab) => {
         const isActive = courtType === tab.value
         return (
-          <button
+          <PressButton
             key={tab.value}
             onClick={() => onCourtTypeChange(tab.value)}
             // A recording is one play on one court.
@@ -412,28 +413,28 @@ export default function TopBar({
             className={`${TAB_CAP} ${isActive ? TAB_ACTIVE : TAB_IDLE}`}
           >
             {tab.short}
-          </button>
+          </PressButton>
         )
       })}
 
       <span className="contents lg:flex-1 lg:flex lg:items-center lg:justify-end lg:gap-3">
         <Transport {...transport} />
-        <button onClick={onOpenPlays} disabled={isRecording} aria-label="Saved plays" className={ICON_CAP}>
+        <PressButton onClick={onOpenPlays} disabled={isRecording} aria-label="Saved plays" className={ICON_CAP}>
           <PlaysIcon />
-        </button>
+        </PressButton>
         {/* Off while recording: taking someone off the court would take their part
             of the play with them. Double-tap substitutions still work. */}
-        <button
+        <PressButton
           onClick={onOpenRoster}
           disabled={isRecording || isBoardLocked}
           aria-label="Roster"
           className={ICON_CAP}
         >
           <RosterIcon />
-        </button>
-        <button onClick={onOpenSettings} aria-label="Settings" className={ICON_CAP}>
+        </PressButton>
+        <PressButton onClick={onOpenSettings} aria-label="Settings" className={ICON_CAP}>
           <SettingsIcon />
-        </button>
+        </PressButton>
       </span>
     </header>
   )

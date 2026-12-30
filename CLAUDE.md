@@ -92,8 +92,15 @@ of components.
 unrecorded, `saved` = from the gallery) and the hook's `shown` memo is the *one*
 place that picks between it and the live state; `CourtEditor` never asks. The live
 board is untouched underneath, so leaving is just `leaveWatch()`. Turning a watched
-play into the live board always goes through `adoptWatched`, and every press that
-starts drawing goes through `beginEdit`, which decides whether it may.
+play into the live board always goes through `adoptWatched`, which banks whatever
+that costs for the Undo pill. `seqRef` only ever increases; never wind it back.
+
+**Strokes.** One `Gesture` for player, ball and pen, held in a ref (the truth) and
+mirrored to state (for drawing), because touches arrive faster than renders. That
+is also why buttons and fingers call the hook's `controls`, which go through
+`latest`. `CourtEditor` follows a finger by touch id, natively — never use
+`stage.getPointerPosition()`, which reports whichever finger is first. Controls
+needed mid-play use `PressButton`, since a click never fires with a palm down.
 
 What a play looks like at time t is all pure functions in `lib/playback.ts`, shared
 by the court and the gallery previews (`PlayDiagram`, SVG not Konva). Actions play

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { usePlaybackClock } from '../hooks/usePlaybackClock'
 import { buildTimeline, durationOf, isDrawable, readyPlay } from '../lib/playback'
 import { MAX_PLAYS, Take, localPlayStore, sortByName } from '../lib/storage'
@@ -9,11 +9,16 @@ interface Props {
   take: Take | null
   onOpen: (play: Play) => void
   onOpenTake: () => void
+  onRenamed: (id: string, name: string) => void
   onClose: () => void
 }
 
 /** How long a preview rests on the finished play before going round again. */
 const PREVIEW_HOLD_SECONDS = 1.2
+
+/** A name that isn't text can only come from a damaged record, but it would take the whole gallery down. */
+const loadPlays = () =>
+  sortByName(localPlayStore.getAll().map((p) => ({ ...p, name: String(p.name ?? 'Untitled') })))
 
 /**
  * Saved plays as pictures. Tapping a card puts the play on the court; its corner
@@ -22,21 +27,42 @@ const PREVIEW_HOLD_SECONDS = 1.2
  * Only one card ever moves. Several at once is easy to do and hard to read: every
  * card pulls the eye, and none can be followed.
  */
-export default function PlaysGallery({ take, onOpen, onOpenTake, onClose }: Props) {
-  const [plays, setPlays] = useState<Play[]>(() => sortByName(localPlayStore.getAll()))
+export default function PlaysGallery({ take, onOpen, onOpenTake, onRenamed, onClose }: Props) {
+  const [plays, setPlays] = useState<Play[]>(loadPlays)
   const [previewId, setPreviewId] = useState<string | null>(null)
   const [isEditing, setIsEditing] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  /** Runs a change to storage and shows the result, or why it didn't happen. */
-  function change(action: () => void) {
+  /** Runs a change to storage, or shows why it didn't happen. Returns whether it did. */
+  function change(action: () => void): boolean {
     setError(null)
     try {
       action()
+      return true
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong.')
+      return false
     }
-    setPlays(sortByName(localPlayStore.getAll()))
+  }
+
+  function rename(play: Play, name: string): boolean {
+    const done = change(() => localPlayStore.save({ ...play, name }))
+    if (done) {
+      // Left where it is until Edit is done: re-sorting here would move the next
+      // card out from under the finger already reaching for it.
+      setPlays((prev) => prev.map((p) => (p.id === play.id ? { ...p, name } : p)))
+      onRenamed(play.id, name)
+    }
+    return done
+  }
+
+  function remove(id: string) {
+    if (change(() => localPlayStore.remove(id))) setPlays((prev) => prev.filter((p) => p.id !== id))
+  }
+
+  function toggleEditing() {
+    if (isEditing) setPlays(sortByName)
+    setIsEditing(!isEditing)
   }
 
   const togglePreview = (id: string) => setPreviewId((current) => (current === id ? null : id))
@@ -51,7 +77,7 @@ export default function PlaysGallery({ take, onOpen, onOpenTake, onClose }: Prop
           </h2>
           {plays.length > 0 && (
             <button
-              onClick={() => setIsEditing((v) => !v)}
+              onClick={toggleEditing}
               aria-pressed={isEditing}
               className={`min-h-[52px] px-5 rounded-md font-display uppercase tracking-wide text-sm ${
                 isEditing ? 'bg-accent text-ink-900' : 'text-court-line/60 active:bg-ink-800'
@@ -107,8 +133,8 @@ export default function PlaysGallery({ take, onOpen, onOpenTake, onClose }: Prop
               {isEditing && (
                 <EditRow
                   play={play}
-                  onRename={(name) => change(() => localPlayStore.save({ ...play, name }))}
-                  onDelete={() => change(() => localPlayStore.remove(play.id))}
+                  onRename={(name) => rename(play, name)}
+                  onDelete={() => remove(play.id)}
                 />
               )}
             </div>
@@ -155,7 +181,7 @@ function Card({
           )}
         </span>
         <span className="flex items-center gap-2 min-h-[52px] pl-3 pr-[72px]">
-          <span className="text-base truncate">{title}</span>
+          <span className="text-base leading-tight line-clamp-2 break-words">{title}</span>
           {note && <span className="shrink-0 text-xs text-accent">{note}</span>}
         </span>
       </button>
@@ -190,16 +216,34 @@ function EditRow({
   onDelete,
 }: {
   play: Play
-  onRename: (name: string) => void
+  /** Returns whether the new name was stored. */
+  onRename: (name: string) => boolean
   onDelete: () => void
 }) {
   const [name, setName] = useState(play.name)
   const [isConfirming, setIsConfirming] = useState(false)
 
+  /** Leaving the field is the save; there is no separate button to forget. */
+  function commit() {
+    const next = name.trim()
+    if (!next || (next !== play.name && !onRename(next))) setName(play.name)
+  }
+
+  // Tapping Done or ✕ doesn't always take focus off the field on an iPad, so
+  // closing the row has to save too.
+  const commitRef = useRef(commit)
+  commitRef.current = commit
+  useEffect(() => () => commitRef.current(), [])
+
   if (isConfirming)
     return (
       <div className="flex gap-1.5">
-        <button className="flex-1 min-h-[44px] rounded-lg bg-team-defense text-white text-sm" onClick={onDelete}>
+        <button className="flex-1 min-h-[44px] rounded-lg bg-team-defense text-white text-sm" onClick={() => {
+            // Or closing the row would save the play straight back.
+            commitRef.current = () => {}
+            onDelete()
+          }}
+        >
           Delete
         </button>
         <button
@@ -211,12 +255,6 @@ function EditRow({
       </div>
     )
 
-  /** Leaving the field is the save; there is no separate button to forget. */
-  function commit() {
-    const next = name.trim()
-    if (!next) setName(play.name)
-    else if (next !== play.name) onRename(next)
-  }
 
   return (
     <div className="flex gap-1.5">

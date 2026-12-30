@@ -5,7 +5,7 @@
  *   npm run check:playback
  */
 import {
-  ballAt, buildTimeline, durationOf, flipPlay, formationAt, hasActions, holderAt, isDrawable, linesAt, playersAt, readyPlay,
+  ballAt, buildTimeline, drawnTransfer, durationOf, substituteInPlay, flipPlay, formationAt, hasActions, holderAt, isDrawable, linesAt, playersAt, readyPlay,
 } from '../src/lib/playback'
 import { pathLength, pointsUpTo } from '../src/lib/routeGeometry'
 import { sortByName, suggestPlayName } from '../src/lib/storage'
@@ -49,9 +49,17 @@ eq('order', tl.map((e) => e.kind), ['move', 'transfer', 'move', 'mark'])
 check('windows meet end to end', tl.every((e, i) => i === 0 ? e.tStart === 0 : e.tStart === tl[i - 1].tEnd))
 check('and fill the clock', Math.abs(tl[3].tEnd - 1) < 1e-9)
 check('a pass is quicker than a cut of similar length', tl[1].tEnd - tl[1].tStart < tl[0].tEnd - tl[0].tStart)
-eq('an empty play has an empty timeline', buildTimeline({ routes: [], ballTransfers: [], marks: [] }), [])
+eq('an empty play has an empty timeline', buildTimeline({ courtType: 'half', routes: [], ballTransfers: [], marks: [] }), [])
 check('duration grows with the play', durationOf(tl) > durationOf(tl.slice(0, 2)))
 check('duration is never zero', durationOf([]) > 0)
+{
+  const scribble = Array.from({ length: 60 }, (_, i) => P(i % 2 ? 400 : 50, 20 + i * 5))
+  const busy = buildTimeline({ ...play, marks: [{ id: 's', points: scribble, seq: 6 }] })
+  eq('a huge scribble takes no time from the cuts', busy.filter((e) => e.kind === 'move').map((e) => e.seconds), tl.filter((e) => e.kind === 'move').map((e) => e.seconds))
+  check('and is itself brief', busy.find((e) => e.kind === 'mark')!.seconds <= 0.9)
+  const many = buildTimeline({ ...play, marks: [], ballTransfers: [], routes: [{ playerId: 'a', segments: Array.from({ length: 60 }, (_, seq) => ({ type: 'motion' as const, points: [P(100, 100), P(110, 100)], seq })) }] })
+  check('no cut is ever a blink, however long the play', many.every((e) => (e.tEnd - e.tStart) * durationOf(many) >= 0.599))
+}
 
 console.log('\n2. players')
 eq('start formation at 0', at(0), [P(100, 100), P(300, 100)])
@@ -94,14 +102,14 @@ console.log('\n4. a ball on the floor')
 }
 
 console.log('\n5. lines appear as they are drawn')
-eq('none at the start', linesAt(play, tl, 0), { routes: [], ballTransfers: [], marks: [] })
+eq('none at the start', linesAt(play, tl, 0, 8), { routes: [], ballTransfers: [], marks: [] })
 {
-  const half = linesAt(play, tl, tl[0].tEnd / 2)
+  const half = linesAt(play, tl, tl[0].tEnd / 2, 8)
   check('the live line reaches exactly as far as its player', near(half.routes[0].segments[0].points.at(-1)!, P(100, 150)))
   eq('later ones are still absent', [half.routes.length, half.ballTransfers.length, half.marks.length], [1, 0, 0])
-  const all = linesAt(play, tl, 1)
+  const all = linesAt(play, tl, 1, 8)
   eq('all there at the end, whole', [all.routes, all.ballTransfers, all.marks], [play.routes, play.ballTransfers, play.marks])
-  const two = linesAt(play, tl, 1, 2)
+  const two = linesAt(play, tl, 1, 8, 2)
   eq('the limit keeps the newest', [two.routes.map((r) => r.playerId), two.ballTransfers.length, two.marks.length], [['b'], 0, 1])
 }
 check('pointsUpTo is proportional to length', Math.abs(pathLength(pointsUpTo([P(0, 0), P(30, 0), P(30, 70)], 0.5)) - 50) < 1e-9)
@@ -129,11 +137,22 @@ for (const [name, bad] of Object.entries({
   'id only': { id: 'x' },
   'no segments': { ...raw, routes: [{ playerId: 'a' }] },
   'a null point': { ...raw, marks: [{ id: 'm', points: [null] }] },
+  'an unknown court': { ...raw, courtType: 'toString' },
   'an empty throw': { ...raw, ballTransfers: [{ points: [] }] },
 }))
   check(`damaged (${name}) is refused, not thrown on`, !isDrawable(bad as unknown as Play))
 check('a mark counts as something to watch', hasActions({ routes: [], ballTransfers: [], marks: [1] }))
 check('a route emptied by undo does not', !hasActions({ routes: [{ playerId: 'a', segments: [] }], ballTransfers: [], marks: [] }))
+
+{
+  const sub = { id: 'c', name: 'Cee', number: 7, position: '' }
+  const s = substituteInPlay(play, 'a', sub)
+  eq('a sub takes over spot, route and passes', [s.players[0].id, s.players[0].x, s.routes[0].playerId, s.ballTransfers[0].fromId], ['c', 100, 'c', 'c'])
+  check('someone already in it changes nothing', substituteInPlay(play, 'a', { ...sub, id: 'b' }) === play)
+  eq('the floor stays the floor', substituteInPlay({ ...play, ballTransfers: [{ fromId: 'a', toId: null, points: [P(1, 1), P(2, 2)], seq: 1 }] }, 'a', sub).ballTransfers[0].toId, null)
+  const edge = drawnTransfer({ fromId: 'a', toId: null, points: [P(-6, 100), P(200, 100)], seq: 1 }, 'half', 8)
+  check('a pass from the edge is drawn from where the ball is seen', edge.points[0].x === 20 && edge.points[1].x === 200)
+}
 
 console.log('\n8. names')
 const named = (...names: string[]) => names.map((name) => ({ name }) as Play)

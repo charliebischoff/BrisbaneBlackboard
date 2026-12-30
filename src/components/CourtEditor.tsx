@@ -72,32 +72,87 @@ export default function CourtEditor({ editor, onOpenRoster }: Props) {
   const scale = useResponsiveScale(containerRef, COURT_WIDTH, COURT_HEIGHT)
 
   /**
-   * Pointer position in court units, clamped to what the stage actually shows:
-   * a stroke that ran off the edge would leave the player's resting position
-   * (the end of their route) outside the Stage, which clips — an invisible token
-   * can never be pressed again, and erasing banks the off-court spot rather than
-   * recovering it. Kept here so route drawing and ball dragging are bounded by
-   * the same rule.
+   * The finger (or mouse, id null) the live stroke belongs to. Every other touch
+   * on the screen — a palm, a thumb on the bezel — is ignored until it lifts.
    */
+  const press = useRef<{ id: number | null; margin: number } | null>(null)
+
+  const stageRef = useRef<Konva.Stage>(null)
 
   /**
-   * `margin` makes the rule above explicit rather than baked in: a free-draw
-   * mark leaves no token behind, so none of that reasoning applies to it and it
-   * passes 0. Clamping an annotation inward by a token radius would stop a coach
-   * ringing the sideline, which is exactly where a defender's spot gets drawn.
+   * Page position to court units, held inside what the stage shows. Without that,
+   * a stroke running off the edge would leave the player's resting position (the
+   * end of their route) outside the Stage, which clips — an invisible token can
+   * never be pressed again. A free-draw mark leaves no token behind, so it passes
+   * a margin of 0: a coach has to be able to ring the sideline.
+   *
+   * Read from the touch itself, not `stage.getPointerPosition()`: that reports the
+   * first finger on the screen, whichever one it is.
    */
-  function stagePoint(
-    stage: Konva.Stage,
-    margin = PLAYER_TOKEN_RADIUS,
-  ): { x: number; y: number } | null {
-    const pointer = stage.getPointerPosition()
-    if (!pointer) return null
+  function toCourt(at: { clientX: number; clientY: number }, margin: number) {
+    const rect = stageRef.current!.container().getBoundingClientRect()
     const clamp = (v: number, max: number) => Math.min(max - margin, Math.max(margin, v))
     return {
-      x: clamp(pointer.x / scale, COURT_WIDTH),
-      y: clamp(pointer.y / scale, COURT_HEIGHT),
+      x: clamp((at.clientX - rect.left) / scale, COURT_WIDTH),
+      y: clamp((at.clientY - rect.top) / scale, COURT_HEIGHT),
     }
   }
+
+  function startStroke(
+    e: Konva.KonvaEventObject<MouseEvent | TouchEvent>,
+    kind: 'player' | 'ball' | 'mark',
+    playerId?: string,
+  ) {
+    const { evt } = e
+    let at: Touch | MouseEvent
+    if ('changedTouches' in evt) {
+      const touch = [...evt.changedTouches].find((t) => t.identifier === e.pointerId) ?? evt.changedTouches[0]
+      if (!touch) return
+      at = touch
+      // The finger being followed is gone without a word — iPadOS can take a touch
+      // away for its own gestures. Finish its stroke rather than hand it to this one.
+      const old = press.current
+      if (old && old.id !== null && ![...evt.touches].some((t) => t.identifier === old.id)) finishStroke()
+    } else at = evt
+    const margin = kind === 'mark' ? 0 : PLAYER_TOKEN_RADIUS
+    if (editor.startGesture(kind, toCourt(at, margin), playerId))
+      press.current = { id: 'identifier' in at ? at.identifier : null, margin }
+  }
+
+  function followStroke(at: { clientX: number; clientY: number }, isFinal = false) {
+    if (!press.current) return
+    const pt = toCourt(at, press.current.margin)
+    editor.extendGesture(pt.x, pt.y, isFinal)
+  }
+
+  function finishStroke() {
+    press.current = null
+    editor.finishGesture()
+  }
+
+  // Touches are followed natively, by identity. Konva's own stage events don't say
+  // which finger moved or lifted, and it never reports a cancelled touch.
+  const touchRef = useRef((_: TouchEvent) => {})
+  touchRef.current = (evt) => {
+    const id = press.current?.id
+    if (id == null) return
+    const touch = [...evt.changedTouches].find((t) => t.identifier === id)
+    if (!touch) return
+    if (evt.type === 'touchmove') followStroke(touch)
+    else {
+      // A cancelled touch can report a position the finger never reached.
+      if (evt.type === 'touchend') followStroke(touch, true)
+      finishStroke()
+    }
+  }
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const handle = (evt: TouchEvent) => touchRef.current(evt)
+    const types = ['touchmove', 'touchend', 'touchcancel'] as const
+    types.forEach((type) => el.addEventListener(type, handle))
+    return () => types.forEach((type) => el.removeEventListener(type, handle))
+  }, [])
 
   /**
    * A player's token position in real page pixels, for anchoring the swap popover.
@@ -119,28 +174,14 @@ export default function CourtEditor({ editor, onOpenRoster }: Props) {
     }
   }
 
-  function handlePointerMove(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
-    if (!editor.drawGesture && !editor.ballGesture && !editor.markGesture) return
-    const stage = e.target.getStage()
-    if (!stage) return
-    // Only one gesture is ever live: pressing the ball never starts a route.
-    if (editor.ballGesture) {
-      const pt = stagePoint(stage)
-      if (pt) editor.extendBallDrag(pt.x, pt.y)
-    } else if (editor.drawGesture) {
-      const pt = stagePoint(stage)
-      if (pt) editor.extendDrawGesture(pt.x, pt.y)
-    } else {
-      // Unclamped: an annotation may run right to the edge of the stage.
-      const pt = stagePoint(stage, 0)
-      if (pt) editor.extendMarkGesture(pt.x, pt.y)
-    }
+  function handleMouseMove(e: Konva.KonvaEventObject<MouseEvent>) {
+    if (press.current?.id === null) followStroke(e.evt)
   }
 
-  function handlePointerUp() {
-    if (editor.ballGesture) editor.endBallDrag()
-    if (editor.drawGesture) editor.endDrawGesture()
-    if (editor.markGesture) editor.endMarkGesture()
+  function handleMouseUp(e: Konva.KonvaEventObject<MouseEvent>) {
+    if (press.current?.id !== null) return
+    followStroke(e.evt, true)
+    finishStroke()
   }
 
   /**
@@ -152,23 +193,9 @@ export default function CourtEditor({ editor, onOpenRoster }: Props) {
    * landed on nothing. `Court` and the lines layer both draw with
    * `listening={false}`, so bare court *and* a drawn line report the Stage as
    * the target; that's the same fact `handleStageClick` below relies on.
-   *
-   * A second finger is ignored rather than allowed to restart the stroke: on an
-   * iPad the usual cause is a palm, not a deliberate gesture.
    */
   function handleStagePointerDown(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
-    const stage = e.target.getStage()
-    if (!stage || e.target !== stage) return
-    const evt = e.evt as TouchEvent
-    if (evt.touches && evt.touches.length > 1) return
-    const pt = stagePoint(stage, 0)
-    if (pt) editor.startMarkGesture(pt.x, pt.y)
-  }
-
-  function handleBallDragStart(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
-    const stage = e.target.getStage()
-    const pt = stage ? stagePoint(stage) : null
-    if (pt) editor.startBallDrag(pt.x, pt.y)
+    if (e.target === e.target.getStage()) startStroke(e, 'mark')
   }
 
   /** The player the ball is currently hovering over, so their catch radius can brighten. */
@@ -223,18 +250,17 @@ export default function CourtEditor({ editor, onOpenRoster }: Props) {
    * second tap, where the toggle runs twice and nets back to where it started.
    * A double-tap additionally opens the roster, which is the whole feature.
    *
-   * Konva fires click/tap whenever press and release land on the same node, so
-   * this also runs at the end of a stroke that started and finished on the token
-   * — meaning any two such events inside the window read as a double-tap, not
-   * only two deliberate taps. The cost is a roster the coach didn't ask for: the
-   * strokes themselves still commit, and a sub-MIN_GESTURE_LENGTH press is still
-   * discarded before it can touch seqRef. Cheaper to wear than to thread gesture
-   * length through to here.
+   * Konva fires click/tap whenever press and release land on the same node — and a
+   * token follows the finger, so the end of *every* stroke arrives here as a tap.
+   * Two quick strokes are not a double-tap, hence `wasStroke`.
    */
-  
   function handleTokenTap(id: string) {
-    // Substitutions act on the live board, not on a play being watched.
-    if (editor.watching) return
+    if (editor.wasStroke()) {
+      lastTapRef.current = null
+      return
+    }
+    // A gallery play keeps the squad it was saved with.
+    if (editor.isPlaying || editor.watching?.source === 'saved') return
     editor.selectPlayer(id)
     const next: TapRecord = { playerId: id, at: performance.now() }
     if (isDoubleTap(lastTapRef.current, next)) {
@@ -254,6 +280,7 @@ export default function CourtEditor({ editor, onOpenRoster }: Props) {
   return (
     <div ref={containerRef} className="court-stage-wrapper w-full h-full flex items-center justify-center">
       <Stage
+        ref={stageRef}
         width={COURT_WIDTH * scale}
         height={COURT_HEIGHT * scale}
         scaleX={scale}
@@ -262,14 +289,9 @@ export default function CourtEditor({ editor, onOpenRoster }: Props) {
         onTap={handleStageClick}
         onMouseDown={handleStagePointerDown}
         onTouchStart={handleStagePointerDown}
-        onMouseMove={handlePointerMove}
-        onTouchMove={handlePointerMove}
-        onMouseUp={handlePointerUp}
-        onTouchEnd={handlePointerUp}
-        // Without this an interrupted touch (system gesture, notification, palm
-        // rejection) leaves the gesture live and freezes the token under it.
-        onTouchCancel={handlePointerUp}
-        onMouseLeave={handlePointerUp}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={handleMouseUp}
         className="rounded-lg shadow-2xl shadow-black/50"
       >
         <Court courtType={editor.courtType} />
@@ -387,7 +409,7 @@ export default function CourtEditor({ editor, onOpenRoster }: Props) {
               onSelect={handleTokenTap}
               onMove={editor.movePlayer}
               onDragStateChange={() => {}}
-              onDrawStart={editor.startDrawGesture}
+              onDrawStart={(e) => startStroke(e, 'player', player.id)}
             />
           ))}
 
@@ -396,7 +418,7 @@ export default function CourtEditor({ editor, onOpenRoster }: Props) {
               position={ballDisplayPosition}
               radius={editor.ballRadius}
               isDragging={!!editor.ballGesture}
-              onDragStart={handleBallDragStart}
+              onDragStart={(e) => startStroke(e, 'ball')}
             />
           )}
         </Layer>

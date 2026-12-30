@@ -9,6 +9,14 @@ import ReplayPill from './components/ReplayPill'
 import RotatePrompt from './components/RotatePrompt'
 import { useAppUpdate, applyUpdate } from './hooks/useAppUpdate'
 
+/** What the undo pill says went, for each thing that can take work off the board. */
+const ERASED = {
+  routes: 'Token arrows erased',
+  marks: 'Free-draw erased',
+  restart: 'Recording restarted',
+  record: 'Board cleared to record',
+  replace: 'Board replaced',
+} as const
 
 export default function App() {
   const editor = usePlayEditor()
@@ -29,7 +37,7 @@ export default function App() {
     isRecording: editor.isRecording,
     isPlaying: editor.isPlaying,
     canPlay: editor.canPlay,
-    onToggleRecord: editor.isRecording ? editor.stopRecording : editor.startRecording,
+    onToggleRecord: editor.toggleRecord,
     onTogglePlay: editor.togglePlay,
   }
   // Lives here rather than inside TopBar because collapsing is not just about
@@ -95,6 +103,7 @@ export default function App() {
           canUndoLastAction={editor.canUndoLastAction}
           onFlip={editor.flipBoard}
           isRecording={editor.isRecording}
+          isWatchingTake={editor.watching?.source === 'take'}
           isBoardLocked={editor.watching?.source === 'saved'}
           transport={transport}
           onOpenPlays={() => setIsPlaysOpen(true)}
@@ -161,16 +170,10 @@ export default function App() {
         {pendingErase && !ballHint && (
           <div className="absolute top-2 left-1/2 -translate-x-1/2 flex items-center gap-3 pl-4 pr-2 py-2 rounded-full bg-black/80 text-court-line text-sm font-body">
             <span>
-              {pendingErase.restartedTake
-                ? 'Recording restarted'
-                : pendingErase.kind === 'routes'
-                  ? 'Token arrows erased'
-                  : 'Free-draw erased'}
+              {ERASED[pendingErase.kind]}
             </span>
             <button
-              onClick={
-                pendingErase.kind === 'routes' ? editor.undoClearAll : editor.undoClearMarks
-              }
+              onClick={editor.undoErase}
               className="px-3 py-1.5 rounded-full bg-accent text-ink-900 font-medium"
             >
               Undo
@@ -218,6 +221,7 @@ export default function App() {
           take={editor.take}
           onOpen={editor.watchSaved}
           onOpenTake={editor.watchTake}
+          onRenamed={editor.renameWatched}
           onClose={() => setIsPlaysOpen(false)}
         />
       )}

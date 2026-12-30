@@ -10,19 +10,29 @@
  * they were drawn, with the coach's pauses left out. Two things never move at
  * once.
  */
-import type { BallTransfer, CourtType, FreeDrawMark, Play, Player, PlayerRoute, Point } from '../types'
+import type { BallTransfer, CourtType, FreeDrawMark, Play, Player, PlayerRoute, Point, RosterPlayer } from '../types'
 import { ballEdgeMargin, clampToCourt, looseBallMargin } from './ballPlacement'
 import { COURT_DIMENSIONS } from './court'
 import { normalizeSequence } from './playSequence'
 import { FlipAxis, flipPoint, flipVector, pathLength, pointAtFraction, pointsUpTo } from './routeGeometry'
 
-/** Court units — a floor, so a tiny stroke still gets a readable slice of the clock. */
-const MIN_ACTION_WEIGHT = 40
-const SECONDS_PER_ACTION = 1.2
-/** A pass or a pen stroke is half a beat: the ball travels faster than a player does. */
-const HALF_BEAT = 0.5
-const MIN_DURATION_SECONDS = 1.5
-const MAX_DURATION_SECONDS = 24
+/**
+ * How fast things move, in court units a second. Per court because a unit is a
+ * different distance on each; both work out at about the same speed over the floor.
+ */
+const MOVE_SPEED: Record<CourtType, number> = { half: 145, full: 215 }
+
+/**
+ * Seconds each action takes: its length at speed, held between limits. Every
+ * action is timed on its own, so a long run or a scribble can never squeeze the
+ * cuts either side of it into a blink. The ball travels faster than a player, and
+ * a pen mark is quick because it isn't the play.
+ */
+const PACE: Record<'move' | 'transfer' | 'mark', { faster: number; min: number; max: number }> = {
+  move: { faster: 1, min: 0.6, max: 1.8 },
+  transfer: { faster: 2.5, min: 0.35, max: 0.7 },
+  mark: { faster: 2.5, min: 0.35, max: 0.7 },
+}
 
 /** A play with every optional field filled in, so nothing downstream has a legacy branch. */
 export interface ReadyPlay extends Play {
@@ -41,7 +51,7 @@ export interface TimelineEvent {
   fromId?: string | null
   toId?: string | null
   points: Point[]
-  weight: number
+  seconds: number
   tStart: number
   tEnd: number
 }
@@ -56,6 +66,7 @@ export function isDrawable(play: Play): boolean {
   const line = (l: { points?: unknown } | null) =>
     !!l && Array.isArray(l.points) && l.points.length > 0 && l.points.every(point)
   return (
+    (play.courtType == null || Object.keys(COURT_DIMENSIONS).includes(play.courtType)) &&
     Array.isArray(play.players) &&
     play.players.every(point) &&
     Array.isArray(play.routes) &&
@@ -87,24 +98,29 @@ export function readyPlay(play: Play, defaultBallOffset: Point): ReadyPlay {
 /**
  * Every drawn action in authoring order, each with its own window of the 0→1
  * clock. Windows never overlap, which is what makes "A cuts, A passes, B cuts"
- * read correctly. Width follows path length, so a long cut takes longer.
+ * read correctly.
  */
-export function buildTimeline(play: Pick<ReadyPlay, 'routes' | 'ballTransfers' | 'marks'>): TimelineEvent[] {
+export function buildTimeline(
+  play: Pick<ReadyPlay, 'courtType' | 'routes' | 'ballTransfers' | 'marks'>,
+): TimelineEvent[] {
   const events: TimelineEvent[] = []
   const add = (
     kind: TimelineEvent['kind'],
     line: { seq: number; points: Point[] },
     who: Partial<TimelineEvent> = {},
-  ) =>
+  ) => {
+    const { faster, min, max } = PACE[kind]
+    const seconds = pathLength(line.points) / (MOVE_SPEED[play.courtType] * faster)
     events.push({
       ...who,
       kind,
       seq: line.seq,
       points: line.points,
-      weight: Math.max(pathLength(line.points), MIN_ACTION_WEIGHT) * (kind === 'move' ? 1 : HALF_BEAT),
+      seconds: Math.min(max, Math.max(min, seconds)),
       tStart: 0,
       tEnd: 0,
     })
+  }
 
   for (const route of play.routes)
     for (const segment of route.segments) add('move', segment, { playerId: route.playerId })
@@ -113,20 +129,20 @@ export function buildTimeline(play: Pick<ReadyPlay, 'routes' | 'ballTransfers' |
 
   events.sort((a, b) => a.seq - b.seq)
 
-  const total = events.reduce((sum, e) => sum + e.weight, 0)
+  const total = durationOf(events)
   let running = 0
   for (const e of events) {
     e.tStart = running / total
-    running += e.weight
+    running += e.seconds
     e.tEnd = running / total
   }
   return events
 }
 
-/** Seconds for the whole play — grows with how much there is to watch. */
+/** Seconds for the whole play. */
 export function durationOf(timeline: TimelineEvent[]): number {
-  const beats = timeline.reduce((sum, e) => sum + (e.kind === 'move' ? 1 : HALF_BEAT), 0)
-  return Math.min(MAX_DURATION_SECONDS, Math.max(MIN_DURATION_SECONDS, SECONDS_PER_ACTION * beats))
+  // Never zero: a bare formation still has to survive being divided by.
+  return Math.max(0.1, timeline.reduce((sum, e) => sum + e.seconds, 0))
 }
 
 /** How far through its own window an event is at `t`, 0 to 1. */
@@ -213,6 +229,26 @@ export function holderAt(play: ReadyPlay, timeline: TimelineEvent[], t: number):
 }
 
 /**
+ * A throw as it should be drawn. The ball is kept on the court even when its
+ * holder is up against the edge, so the line has to start and end where the ball
+ * is seen. Drawing only: the stored points are what `ballAt` measures from.
+ */
+export function drawnTransfer(t: BallTransfer, courtType: CourtType, ballRadius: number): BallTransfer {
+  const margin = (id: string | null) => (id === null ? looseBallMargin : ballEdgeMargin)(ballRadius)
+  const last = t.points.length - 1
+  return {
+    ...t,
+    points: t.points.map((p, i) =>
+      i === 0
+        ? clampToCourt(p, courtType, margin(t.fromId))
+        : i === last
+          ? clampToCourt(p, courtType, margin(t.toId))
+          : p,
+    ),
+  }
+}
+
+/**
  * The lines on the board at `t`: only what has been drawn by then, the newest one
  * drawn as far as it has got, and only the most recent `limit` — the same
  * visible-lines budget the coach drew it under.
@@ -221,6 +257,7 @@ export function linesAt(
   play: ReadyPlay,
   timeline: TimelineEvent[],
   t: number,
+  ballRadius: number,
   limit = Infinity,
 ): Pick<ReadyPlay, 'routes' | 'ballTransfers' | 'marks'> {
   const started = timeline.filter((e) => t > e.tStart)
@@ -235,7 +272,7 @@ export function linesAt(
     routes: play.routes
       .map((r) => ({ ...r, segments: reveal(r.segments) }))
       .filter((r) => r.segments.length > 0),
-    ballTransfers: reveal(play.ballTransfers),
+    ballTransfers: reveal(play.ballTransfers.map((b) => drawnTransfer(b, play.courtType, ballRadius))),
     marks: reveal(play.marks),
   }
 }
@@ -261,6 +298,25 @@ export function formationAt(play: ReadyPlay, timeline: TimelineEvent[], t: numbe
     ballOffset:
       holder && ball && !inFlight ? { x: ball.x - holder.x, y: ball.y - holder.y } : play.ballOffset,
     ballLoosePos: holder ? null : ball,
+  }
+}
+
+/** The play with one player replaced by another who does exactly the same things. Unchanged if it doesn't apply. */
+export function substituteInPlay<P extends Play>(play: P, outgoingId: string, incoming: RosterPlayer): P {
+  const has = (id: string) => play.players.some((p) => p.id === id)
+  if (!has(outgoingId) || has(incoming.id)) return play
+  // Remapped, never filtered: a null end of a throw is the floor.
+  const id = <T extends string | null>(was: T) => (was === outgoingId ? incoming.id : was) as T
+  return {
+    ...play,
+    players: play.players.map((p) =>
+      p.id === outgoingId
+        ? { ...p, id: incoming.id, number: incoming.number, name: incoming.name, photoUrl: incoming.photo }
+        : p,
+    ),
+    routes: play.routes.map((r) => ({ ...r, playerId: id(r.playerId) })),
+    ballTransfers: play.ballTransfers?.map((t) => ({ ...t, fromId: id(t.fromId), toId: id(t.toId) })),
+    ballHolderId: id(play.ballHolderId),
   }
 }
 

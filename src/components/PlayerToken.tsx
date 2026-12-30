@@ -21,7 +21,7 @@ interface Props {
   onMove: (id: string, x: number, y: number) => void
   onDragStateChange: (dragging: boolean) => void
   /** Fired on press-down when in draw mode — starts a freehand route gesture at the CourtEditor level. */
-  onDrawStart: (id: string) => void
+  onDrawStart: (e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) => void
 }
 
 const TEAM_COLOR: Record<Player['team'], string> = {
@@ -76,10 +76,10 @@ export default function PlayerToken({
     onMove(player.id, e.target.x(), e.target.y())
   }
 
-  function handlePointerDown() {
+  function handlePointerDown(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
     // Visual acknowledgement of the touch — nothing else depends on it.
     pulse(groupRef.current)
-    if (!isPositionMode) onDrawStart(player.id)
+    if (!isPositionMode) onDrawStart(e)
   }
 
   return (

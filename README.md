@@ -58,6 +58,7 @@ src/
     Toolbar.tsx               — court type, mode, line type, playback controls
     RosterManager.tsx          — add/edit/remove players, put them on court
     PlaysGallery.tsx            — saved plays as diagrams: open, preview, edit
+    PressButton.tsx              — a button that works with a palm on the screen
     PlayDiagram.tsx              — one play drawn small, still or at a moment
     ReplayPill.tsx                — save / back to board, under a replay
 
@@ -87,10 +88,9 @@ calls a function it exposes.
 - **Full court and half court**, toggled in the Toolbar under **Court**.
   Both render real court artwork (`public/court/`) rather than a hand-drawn
   diagram. These aren't just scaled versions of each other — different
-  aspect ratio, different basket placement — so switching between them
-  resets the 5 on-court players to that court's own default spots and
-  clears drawn routes. Who's on the court (roster picks) is preserved;
-  only positions and routes reset.
+  aspect ratio, different basket placement — so each keeps
+  its own board: switching away and back restores its positions and lines. The
+  squad is the same on both.
 - Team roster (`src/data/rosterSeed.json`) seeded with 14 confirmed Bullets
   players — names, jersey numbers, positions, and real headshots
   (`public/players/`). Editable in-app under **Roster** in the sidebar,
@@ -133,7 +133,10 @@ calls a function it exposes.
   - Play also replays a board that was never recorded — everything since the last
     R (up to 30 movements) — in case Record was forgotten.
   - R while recording restarts the take from its starting formation.
-  - The last recording is kept, even unsaved, until the next one replaces it.
+  - The last recording is kept, even unsaved, until the next one replaces it, and
+    a recording cut short by a reload is recovered.
+  - Record over a board with work on it, R, and drawing on a play all offer an
+    Undo. A substitution made after Stop carries into the last recording.
 - **Plays gallery** — saved plays as diagrams, A–Z. Tap one to put it on the
   court; the ▶ on a card previews it in place, one at a time. Rename and delete
   are behind Edit. Opening a play leaves the live board waiting underneath.
@@ -144,14 +147,13 @@ calls a function it exposes.
 
 ## Known gaps / next steps
 
-- **Switching court type is a hard reset of positions/routes**, by design —
-  a half-court formation doesn't obviously map onto full-court spacing, so
-  no attempt is made to carry one across automatically.
 - **One movement at a time** — playback never runs two actions together, so a
   screen and the cut off it play one after the other. Drawing them "together"
   would need a gesture of its own.
 - **Saved plays keep the squad they were recorded with** — opening one shows those
   players, not whoever is on the court now.
+- **On short screens the floating Play button can cover a corner player** — only
+  with the bar collapsed, on full court, in Safari with its toolbars showing.
 - **A mark can only be removed by undo or by "R"** — there's no tap-a-stroke
   to delete it, because a hit-testable stroke drawn over a player would
   swallow that player's presses. A stray early mark therefore costs the whole
