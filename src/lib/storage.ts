@@ -1,4 +1,5 @@
 import { Play } from '../types'
+import { isDrawable } from './playback'
 
 const STORAGE_KEY = 'playbook.plays.v1'
 
@@ -95,6 +96,46 @@ export const localPlayStore: PlayStore = {
   clear() {
     localStorage.removeItem(STORAGE_KEY)
   },
+}
+
+/** The saved plays as a file's worth of text, for a backup or another device. */
+export function exportPlays(): string {
+  return JSON.stringify({ version: 1, plays: readAll() })
+}
+
+/**
+ * Adds the plays in an exported file. Only ever adds: a play already here is left
+ * as it is, so importing the same file twice is harmless. All or nothing, and
+ * throws with something to tell the coach if it can't be done.
+ */
+export function importPlays(text: string): { added: number; skipped: number } {
+  let found: unknown
+  try {
+    found = JSON.parse(text)?.plays
+  } catch {
+    // Not JSON at all; said below.
+  }
+  const usable = Array.isArray(found)
+    ? (found as Play[]).filter((p) => !!p && typeof p === 'object' && typeof p.id === 'string' && isDrawable(p))
+    : []
+  if (usable.length === 0) throw new Error('No plays found in that file.')
+
+  const plays = readAll()
+  const ids = new Set(plays.map((p) => p.id))
+  const before = plays.length
+  for (const play of usable) {
+    if (ids.has(play.id)) continue
+    ids.add(play.id)
+    plays.push(play)
+  }
+  const added = plays.length - before
+  if (plays.length > MAX_PLAYS && added > 0) {
+    throw new Error(
+      `Nothing imported: that would make ${plays.length} plays, and the limit is ${MAX_PLAYS}. Delete some first.`,
+    )
+  }
+  if (added > 0) writeAll(plays)
+  return { added, skipped: usable.length - added }
 }
 
 const LAST_TAKE_KEY = 'playbook.lastTake.v1'

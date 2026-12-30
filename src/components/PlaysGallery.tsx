@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { usePlaybackClock } from '../hooks/usePlaybackClock'
 import { buildTimeline, durationOf, isDrawable, readyPlay } from '../lib/playback'
-import { MAX_PLAYS, Take, localPlayStore, sortByName } from '../lib/storage'
+import { MAX_PLAYS, Take, exportPlays, importPlays, localPlayStore, sortByName } from '../lib/storage'
 import { Play } from '../types'
 import PlayDiagram from './PlayDiagram'
 
@@ -20,6 +20,32 @@ const PREVIEW_HOLD_SECONDS = 1.2
 const loadPlays = () =>
   sortByName(localPlayStore.getAll().map((p) => ({ ...p, name: String(p.name ?? 'Untitled') })))
 
+const HEADER_BUTTON = 'min-h-[52px] px-5 rounded-md font-display uppercase tracking-wide text-sm'
+const QUIET = 'text-court-line/60 active:bg-ink-800'
+
+/** Hands the plays over as a file: the share sheet (AirDrop) where there is one, else a download. */
+async function sendPlaysFile() {
+  // A name still being typed is saved by leaving its field, which a tap here may not do.
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  const name = `plays-${new Date().toLocaleDateString('en-CA')}.json`
+  const file = new File([exportPlays()], name, { type: 'application/json' })
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] })
+      return
+    } catch (err) {
+      // Closing the share sheet is an answer, not a failure.
+      if (err instanceof Error && err.name === 'AbortError') return
+    }
+  }
+  const url = URL.createObjectURL(file)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
+
 /**
  * Saved plays as pictures. Tapping a card puts the play on the court; its corner
  * button runs the play inside the card instead, for telling similar ones apart.
@@ -32,10 +58,13 @@ export default function PlaysGallery({ take, onOpen, onOpenTake, onRenamed, onCl
   const [previewId, setPreviewId] = useState<string | null>(null)
   const [isEditing, setIsEditing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
 
   /** Runs a change to storage, or shows why it didn't happen. Returns whether it did. */
   function change(action: () => void): boolean {
     setError(null)
+    setNotice(null)
     try {
       action()
       return true
@@ -60,6 +89,19 @@ export default function PlaysGallery({ take, onOpen, onOpenTake, onRenamed, onCl
     if (change(() => localPlayStore.remove(id))) setPlays((prev) => prev.filter((p) => p.id !== id))
   }
 
+  async function importFile(file: File) {
+    // Unreadable counts as empty, which gets the same answer as any other wrong file.
+    const text = await file.text().catch(() => '')
+    change(() => {
+      const { added, skipped } = importPlays(text)
+      setPlays(loadPlays())
+      setNotice(
+        (added === 0 ? 'Nothing new to add' : `Added ${added} ${added === 1 ? 'play' : 'plays'}`) +
+          (skipped > 0 ? ` (${skipped} already here)` : ''),
+      )
+    })
+  }
+
   function toggleEditing() {
     if (isEditing) setPlays(sortByName)
     setIsEditing(!isEditing)
@@ -75,13 +117,36 @@ export default function PlaysGallery({ take, onOpen, onOpenTake, onRenamed, onCl
           <h2 className="flex-1 font-display text-xl uppercase tracking-wide">
             Plays <span className="text-court-line/40">({plays.length}/{MAX_PLAYS})</span>
           </h2>
+          {/* Kept behind Edit: rarely needed, and never in a timeout. An empty gallery
+              has no Edit, and is exactly where a new device imports. */}
+          {isEditing && plays.length > 0 && (
+            <button onClick={() => void sendPlaysFile()} className={`${HEADER_BUTTON} ${QUIET}`}>
+              Export
+            </button>
+          )}
+          {(isEditing || plays.length === 0) && (
+            <button onClick={() => fileRef.current?.click()} className={`${HEADER_BUTTON} ${QUIET}`}>
+              Import
+            </button>
+          )}
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json,application/json"
+            aria-label="Plays file"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              // Or picking the same file again would do nothing.
+              e.target.value = ''
+              if (file) void importFile(file)
+            }}
+          />
           {plays.length > 0 && (
             <button
               onClick={toggleEditing}
               aria-pressed={isEditing}
-              className={`min-h-[52px] px-5 rounded-md font-display uppercase tracking-wide text-sm ${
-                isEditing ? 'bg-accent text-ink-900' : 'text-court-line/60 active:bg-ink-800'
-              }`}
+              className={`${HEADER_BUTTON} ${isEditing ? 'bg-accent text-ink-900' : QUIET}`}
             >
               {isEditing ? 'Done' : 'Edit'}
             </button>
@@ -96,6 +161,7 @@ export default function PlaysGallery({ take, onOpen, onOpenTake, onRenamed, onCl
         </div>
 
         {error && <p className="shrink-0 px-4 py-2 text-sm bg-team-defense text-white">{error}</p>}
+        {notice && <p role="status" className="shrink-0 px-4 py-2 text-sm bg-ink-800">{notice}</p>}
 
         <div className="flex-1 min-h-0 overflow-y-auto p-3 grid grid-cols-2 lg:grid-cols-3 auto-rows-min gap-3">
           {plays.length === 0 && !unsaved && (

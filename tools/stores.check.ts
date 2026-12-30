@@ -14,7 +14,7 @@
  * JSON, and both modules `console.error` on a failed read. Error lines in the
  * output are part of the check passing, not a failure.
  */
-import { localPlayStore, MAX_PLAYS } from '../src/lib/storage'
+import { exportPlays, importPlays, localPlayStore, MAX_PLAYS } from '../src/lib/storage'
 import {
   settingsStore,
   DEFAULT_SETTINGS,
@@ -172,6 +172,32 @@ console.log('\n5. plays: free-draw marks round trip, and a play saved before the
   // `check`, not `eq` — JSON.stringify(undefined) is undefined, so eq would pass
   // for anything non-serializable. The point is that the key is absent.
   check('the key stays absent, not an empty object', !('marks' in localPlayStore.getAll()[0]))
+}
+
+console.log('\n5b. plays: export and import')
+{
+  const at = '2026-01-01T00:00:00.000Z'
+  reset()
+  localPlayStore.save(play('a', at))
+  localPlayStore.save(play('b', at, { marks: [{ id: 'k', points: [{ x: 1, y: 2 }], seq: 1 }] }))
+  const file = exportPlays()
+  const before = localPlayStore.getAll()
+  reset()
+  eq('all arrive on an empty device', importPlays(file), { added: 2, skipped: 0 })
+  eq('exactly as they left', localPlayStore.getAll(), before)
+  localPlayStore.save(play('a', at, { name: 'my name for it' }))
+  localPlayStore.remove('b')
+  eq('only what is missing is added', importPlays(file), { added: 1, skipped: 1 })
+  eq('and yours is not overwritten', localPlayStore.getAll().find((p) => p.id === 'a')!.name, 'my name for it')
+
+  const held = store.get(PLAYS_KEY)
+  for (const bad of ['', 'nope', 'null', '[]', '{"plays":{}}', '{"plays":[null,{"id":"x"}]}'])
+    throws(`refused: ${bad || 'an empty file'}`, () => importPlays(bad))
+  const many = (n: number) => JSON.stringify({ plays: Array.from({ length: n }, (_, i) => play(`n${i}`, at)) })
+  throws('over the limit is refused', () => importPlays(many(MAX_PLAYS - 1)))
+  eq('nothing changed by any of those', store.get(PLAYS_KEY), held)
+  eq('right up to the limit is fine', importPlays(many(MAX_PLAYS - 2)).added, MAX_PLAYS - 2)
+  eq('a file with one bad play still gives the rest', (reset(), importPlays(JSON.stringify({ plays: [{ id: 'x' }, play('ok', at), play('ok', at)] })).added), 1)
 }
 
 console.log('\n6. settings: defaults and round trip')

@@ -145,7 +145,8 @@ calls a function it exposes.
   are behind Edit. Opening a play swaps the tools for a viewing bar and a gold
   frame, with the live board waiting underneath: go back to it, or continue from
   the position on screen.
-  Persisted to localStorage (capped at 100 plays).
+  Persisted to localStorage (capped at 100 plays). Edit also has Export and Import,
+  to back plays up or move them to another device as a file. Importing only adds.
 - Touch-friendly, sized for iPad.
 - Installable as a PWA — real service worker via `vite-plugin-pwa`
   (offline-capable), generated app icons in the team's navy/gold.
