@@ -83,3 +83,53 @@ export const localPlayStore: PlayStore = {
     localStorage.removeItem(STORAGE_KEY)
   },
 }
+
+const LAST_TAKE_KEY = 'playbook.lastTake.v1'
+
+/** The most recent recording, kept whether or not the coach named it. */
+export interface Take {
+  play: Play
+  /** True once it has also been saved to the gallery under a name. */
+  saved: boolean
+}
+
+/**
+ * One slot, overwritten by the next recording, so walking away without saving
+ * costs nothing. Kept apart from the saved plays so an unnamed take never eats
+ * into `MAX_PLAYS` or appears in the gallery as if it had been filed.
+ */
+export const lastTakeStore = {
+  get(): Take | null {
+    try {
+      const take = JSON.parse(localStorage.getItem(LAST_TAKE_KEY) ?? 'null') as Take | null
+      return take && take.play && typeof take.play === 'object' ? take : null
+    } catch (err) {
+      console.error('Failed to read the last recording', err)
+      return null
+    }
+  },
+
+  /** Never throws: this is a safety net, and the take is still in memory if it fails. */
+  set(take: Take): void {
+    try {
+      localStorage.setItem(LAST_TAKE_KEY, JSON.stringify(take))
+    } catch (err) {
+      console.error('Failed to keep the last recording', err)
+    }
+  },
+}
+
+/** "Play 7" — the first number not already taken, so Save works without typing. */
+export function suggestPlayName(plays: Play[]): string {
+  const taken = new Set(plays.map((p) => String(p.name).trim().toLowerCase()))
+  let n = 1
+  while (taken.has(`play ${n}`)) n++
+  return `Play ${n}`
+}
+
+/** Alphabetical, with "Play 2" ahead of "Play 10". */
+export function sortByName(plays: Play[]): Play[] {
+  return [...plays].sort((a, b) =>
+    String(a.name).localeCompare(String(b.name), undefined, { numeric: true, sensitivity: 'base' }),
+  )
+}

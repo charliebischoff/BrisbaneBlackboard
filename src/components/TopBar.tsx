@@ -11,6 +11,11 @@ interface Props {
   onUndoLastAction: () => void
   canUndoLastAction: boolean
   onFlip: (axis: FlipAxis) => void
+  isRecording: boolean
+  /** A gallery play is on screen — the board tools have nothing to act on. */
+  isBoardLocked: boolean
+  transport: TransportProps
+  onOpenPlays: () => void
   /** Owned by App: collapsing also changes the root layout axis and the court's padding. */
   onToggleCollapse: () => void
 }
@@ -35,7 +40,9 @@ const CAP =
  * be, since height there is bought straight out of the court.
  */
 /** Geometry only. Split out so a cap can take the same shape with a different skin. */
-const ICON_CAP_SHAPE = `${CAP} w-[24px] h-[24px] lg:w-[64px] lg:h-[32px]`
+// 52px until there is room for 64: with Record and Play in the bar, the full
+// court's set of caps overruns a 1080px iPad at the wider size.
+const ICON_CAP_SHAPE = `${CAP} w-[24px] h-[24px] lg:w-[52px] min-[1140px]:w-[64px] lg:h-[32px] disabled:opacity-30`
 /** The resting skin every momentary cap wears: white top, grey side face. */
 const ICON_CAP_SKIN = 'shadow-[0_2px_0_#9aa0ab] lg:shadow-[0_3px_0_#9aa0ab] bg-white'
 const ICON_CAP = `${ICON_CAP_SHAPE} ${ICON_CAP_SKIN}`
@@ -53,7 +60,7 @@ const ICON_CAP = `${ICON_CAP_SHAPE} ${ICON_CAP_SKIN}`
  */
 const TAB_CAP =
   `${CAP} w-[24px] h-[24px] text-[0.6rem] lg:w-[92px] lg:h-auto lg:min-h-[32px] ` +
-  `lg:px-3 lg:text-[1rem] leading-none uppercase tracking-wide`
+  `lg:px-3 lg:text-[1rem] leading-none uppercase tracking-wide disabled:opacity-30`
 const TAB_ACTIVE = 'bg-accent shadow-[0_2px_0_#a8763a] lg:shadow-[0_3px_0_#a8763a]'
 const TAB_IDLE = 'bg-white shadow-[0_2px_0_#9aa0ab] lg:shadow-[0_3px_0_#9aa0ab]'
 
@@ -196,6 +203,82 @@ export function CollapseToggle({
   )
 }
 
+export interface TransportProps {
+  isRecording: boolean
+  isPlaying: boolean
+  canPlay: boolean
+  onToggleRecord: () => void
+  onTogglePlay: () => void
+}
+
+/**
+ * Record and Play. Always the same two buttons in the same two places, so Stop
+ * can be hit without looking and neither ever turns into the other.
+ *
+ * Shared by the bar and the floating pair that stands in for it when the bar is
+ * collapsed — these two are the point of the app in a timeout, so unlike the rest
+ * of the bar they can't be hidden with it.
+ */
+export function Transport({
+  isRecording,
+  isPlaying,
+  canPlay,
+  onToggleRecord,
+  onTogglePlay,
+  variant = 'bar',
+}: TransportProps & { variant?: 'bar' | 'floating' }) {
+  const floating = variant === 'floating'
+  const shape = floating
+    ? 'rounded-md text-ink-900 flex items-center justify-center transition-all duration-75 ' +
+      'w-[44px] h-[36px] lg:w-[92px] lg:h-[44px] backdrop-blur-[2px] ring-1 ring-ink-900/30 disabled:opacity-30'
+    : `${CAP} w-[24px] h-[24px] lg:w-[92px] lg:h-[32px] disabled:opacity-30`
+  const idle = floating ? 'bg-white/70 active:bg-white' : ICON_CAP_SKIN
+  const live = floating
+    ? 'bg-record text-white'
+    : 'bg-record text-white shadow-[0_2px_0_#8f1717] lg:shadow-[0_3px_0_#8f1717]'
+  const ready = floating ? 'bg-accent' : TAB_ACTIVE
+  return (
+    <>
+      <button
+        onClick={onToggleRecord}
+        aria-pressed={isRecording}
+        aria-label={isRecording ? 'Stop recording' : 'Record a play'}
+        className={`${shape} ${isRecording ? live : idle}`}
+      >
+        <svg viewBox="0 0 24 24" className="w-4 h-4 lg:w-5 lg:h-5" fill="currentColor">
+          {isRecording ? (
+            <rect x="5" y="5" width="14" height="14" rx="1.5" />
+          ) : (
+            <circle cx="12" cy="12" r="8" className="text-record" />
+          )}
+        </svg>
+      </button>
+      <button
+        onClick={onTogglePlay}
+        disabled={!canPlay}
+        aria-label={isPlaying ? 'Pause' : 'Play'}
+        className={`${shape} ${canPlay ? ready : idle}`}
+      >
+        <svg viewBox="0 0 24 24" className="w-4 h-4 lg:w-5 lg:h-5" fill="currentColor">
+          {isPlaying ? <path d="M6 4h4v16H6zM14 4h4v16h-4z" /> : <path d="M6 3.5v17L20.5 12z" />}
+        </svg>
+      </button>
+    </>
+  )
+}
+
+/** A grid of cards — the gallery of saved plays. */
+function PlaysIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinejoin="round">
+      <rect x="3" y="4" width="7.5" height="7" rx="1" />
+      <rect x="13.5" y="4" width="7.5" height="7" rx="1" />
+      <rect x="3" y="14" width="7.5" height="7" rx="1" />
+      <rect x="13.5" y="14" width="7.5" height="7" rx="1" />
+    </svg>
+  )
+}
+
 function SettingsIcon() {
   return (
     <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={1.8}>
@@ -209,9 +292,9 @@ function SettingsIcon() {
 }
 
 /**
- * The app's only chrome: court tabs on the left, roster and settings on the
- * right. Everything the old sidebar carried (modes, line types, playback,
- * saved plays) is hidden for now and will return behind the settings button.
+ * The app's only chrome: board tools on the left, court tabs in the middle, and
+ * on the right Record, Play, saved plays, roster and settings. Modes and line
+ * types from the old sidebar are still hidden.
  */
 export default function TopBar({
   courtType,
@@ -223,6 +306,10 @@ export default function TopBar({
   onUndoLastAction,
   canUndoLastAction,
   onFlip,
+  isRecording,
+  isBoardLocked,
+  transport,
+  onOpenPlays,
   onToggleCollapse,
 }: Props) {
   return (
@@ -274,18 +361,18 @@ export default function TopBar({
         <CollapseToggle isCollapsed={false} onToggleCollapse={onToggleCollapse} />
         <button
           onClick={onUndoLastAction}
-          disabled={!canUndoLastAction}
+          disabled={!canUndoLastAction || isBoardLocked}
           aria-label="Undo last move"
-          className={`${ICON_CAP} disabled:opacity-30`}
+          className={ICON_CAP}
         >
           <UndoIcon />
         </button>
-        <button onClick={onClearRoutes} aria-label="Erase token arrows" className={`${ICON_CAP} text-base`}>
+        <button onClick={onClearRoutes} disabled={isBoardLocked} aria-label="Erase token arrows" className={`${ICON_CAP} text-base`}>
           R
         </button>
         {/* Sits beside R because the two are the pair: R takes the play, this
             takes the annotation drawn over it. */}
-        <button onClick={onClearMarks} aria-label="Erase free-draw lines" className={ICON_CAP}>
+        <button onClick={onClearMarks} disabled={isBoardLocked} aria-label="Erase free-draw lines" className={ICON_CAP}>
           <EraserIcon />
         </button>
         <button onClick={() => onFlip('horizontal')} aria-label="Flip left to right" className={ICON_CAP}>
@@ -318,6 +405,8 @@ export default function TopBar({
           <button
             key={tab.value}
             onClick={() => onCourtTypeChange(tab.value)}
+            // A recording is one play on one court.
+            disabled={isRecording}
             aria-pressed={isActive}
             aria-label={tab.label}
             className={`${TAB_CAP} ${isActive ? TAB_ACTIVE : TAB_IDLE}`}
@@ -328,7 +417,18 @@ export default function TopBar({
       })}
 
       <span className="contents lg:flex-1 lg:flex lg:items-center lg:justify-end lg:gap-3">
-        <button onClick={onOpenRoster} aria-label="Roster" className={ICON_CAP}>
+        <Transport {...transport} />
+        <button onClick={onOpenPlays} disabled={isRecording} aria-label="Saved plays" className={ICON_CAP}>
+          <PlaysIcon />
+        </button>
+        {/* Off while recording: taking someone off the court would take their part
+            of the play with them. Double-tap substitutions still work. */}
+        <button
+          onClick={onOpenRoster}
+          disabled={isRecording || isBoardLocked}
+          aria-label="Roster"
+          className={ICON_CAP}
+        >
           <RosterIcon />
         </button>
         <button onClick={onOpenSettings} aria-label="Settings" className={ICON_CAP}>

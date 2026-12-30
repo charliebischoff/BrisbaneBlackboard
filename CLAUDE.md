@@ -16,14 +16,14 @@ There is no test runner and no lint config. Automated checks are `tsc -b` (insid
 `npm run build`) plus `npm run check` — headless assertion scripts under `tools/`
 that esbuild-bundle and run on node, one per pure module (`courtBoard`,
 `playSequence`, `routeGeometry`, `storage` + `settingsStore`, `tapGesture`,
-`ballPlacement`). Run both after changes. A new
+`ballPlacement`, `playback`). Run both after changes. A new
 check goes in the same style rather than pulling in a test framework; they live
 outside `src/` so `tsc -b` doesn't demand @types/node.
 
 ## Architecture
 
 **One state container.** `src/hooks/usePlayEditor.ts` holds *all* editor state —
-on-court players, routes, playback clock, possession, court type, mode, active line
+on-court players, routes, recording, what's being watched, possession, court type, mode, active line
 type — and exposes every mutator. `App.tsx` calls it once and passes the returned
 object down as an `editor` prop. Components render a slice of that state or call one
 of its functions; none owns editor state. Read this file first.
@@ -48,8 +48,9 @@ left and restores the one being entered (`lib/courtBoard.ts` — pure, so it can
 tested headlessly), falling back to that court's `DEFAULT_SPOTS` the first time a
 court is opened. The stash is session-only, is written once on exit and read once
 on entry, and carries `seqRef` with it — the authoring-order counter is shared by
-routes and transfers, so a board restored without it replays out of order. Six
-places must touch the stash: `loadPlay` and `newPlay` clear it,
+routes and transfers, so a board restored without it replays out of order. Five
+places must touch the stash: `adoptWatched` clears it when the play it brings in
+has a different squad or court,
 `syncCourtWithRoster` reconciles it so a deleted player can't survive on the
 court you aren't looking at, and the three squad actions below apply themselves
 to it.
@@ -86,13 +87,30 @@ previous ended, or at the player's position for the first. Geometry math (flatte
 arc length, point-at-fraction) lives in `lib/routeGeometry.ts`; keep it there, out
 of components.
 
+**Recording and watching.** The live board and a play being watched are separate.
+`watching` holds a play (`take` = last recording, `board` = the live board replayed
+unrecorded, `saved` = from the gallery) and the hook's `shown` memo is the *one*
+place that picks between it and the live state; `CourtEditor` never asks. The live
+board is untouched underneath, so leaving is just `leaveWatch()`. Turning a watched
+play into the live board always goes through `adoptWatched`, and every press that
+starts drawing goes through `beginEdit`, which decides whether it may.
+
+What a play looks like at time t is all pure functions in `lib/playback.ts`, shared
+by the court and the gallery previews (`PlayDiagram`, SVG not Konva). Actions play
+one after another with pauses removed; two never overlap.
+
+While recording, `players` stays the starting formation and all movement is in
+`routes`. Nothing may bank a player's position mid-recording — that's why R takes a
+different path then, and why the `MAX_STORED_LINES` prune is suspended.
+
 **Possession** is derived from what was drawn, not from the clock: a `dribble`
 keeps the ball with that player; a `pass` ending within `PASS_CATCH_RADIUS` of
-another on-court player transfers it. It is not time-aware during playback (known
-gap — see README).
+another on-court player transfers it. During
+playback it comes from `holderAt`/`ballAt` instead, which are time-aware.
 
 **Persistence** is localStorage behind exactly two modules: `lib/rosterStore.ts`
-(roster) and `lib/storage.ts` (saved plays, capped at 100). No component touches
+(roster) and `lib/storage.ts` (saved plays, capped at 100, plus the last
+unsaved recording). No component touches
 storage directly; swapping in a backend should only touch these two files.
 `data/rosterSeed.json` is the *seed only* — once the roster is in localStorage,
 editing that JSON has no effect on an existing browser profile.

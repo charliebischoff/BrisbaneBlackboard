@@ -121,6 +121,26 @@ export function pointAtFraction(points: Point[], t: number): Point {
 }
 
 /**
+ * The path as far as fraction `t` (0-1) — what a pen has drawn so far. The tip is
+ * `pointAtFraction` at the same `t`, so a line being revealed always ends exactly
+ * under the token that is walking along it.
+ */
+export function pointsUpTo(points: Point[], t: number): Point[] {
+  if (t >= 1 || points.length < 2) return points
+  if (t <= 0) return points.slice(0, 1)
+  const target = pathLength(points) * t
+  const out: Point[] = [points[0]]
+  let covered = 0
+  for (let i = 1; i < points.length; i++) {
+    covered += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+    if (covered >= target) break
+    out.push(points[i])
+  }
+  out.push(pointAtFraction(points, t))
+  return out
+}
+
+/**
  * Turns a path into a sine wave running along it — the "carrying the ball"
  * style. The path is first resampled at even arc-length steps: applying the
  * sine straight to a freehand polyline (whose points sit a variable ~4 units

@@ -233,6 +233,8 @@ export default function CourtEditor({ editor, onOpenRoster }: Props) {
    */
   
   function handleTokenTap(id: string) {
+    // Substitutions act on the live board, not on a play being watched.
+    if (editor.watching) return
     editor.selectPlayer(id)
     const next: TapRecord = { playerId: id, at: performance.now() }
     if (isDoubleTap(lastTapRef.current, next)) {
@@ -287,14 +289,12 @@ export default function CourtEditor({ editor, onOpenRoster }: Props) {
               visible-lines budget with everything else drawn. */}
           <FreeDrawMarks
             marks={editor.marks.filter((m) => m.seq >= visibleFloor)}
-            reveal={editor.markReveal}
             color={MARK_COLOR}
           />
 
           {editor.markGesture && editor.markGesture.length > 1 && (
             <FreeDrawMarks
               marks={[{ id: 'live', points: editor.markGesture, seq: -1 }]}
-              reveal={() => null}
               color={MARK_COLOR}
             />
           )}

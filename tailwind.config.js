@@ -19,6 +19,7 @@ export default {
           700: '#1c2333',
         },
         accent: '#e0a458',
+        record: '#dc2626',
       },
       fontFamily: {
         display: ['"Barlow Condensed"', 'sans-serif'],

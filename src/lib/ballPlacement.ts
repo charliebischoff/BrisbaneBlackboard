@@ -9,7 +9,8 @@
  * than this module reaching for the size settings — same arrangement as
  * `courtBoard.ts`, and the reason both are testable on their own.
  */
-import type { Point } from '../types'
+import type { CourtType, Point } from '../types'
+import { COURT_DIMENSIONS } from './court'
 
 /** The minimum an on-court player needs to be a catch candidate. */
 export interface CatchCandidate {
@@ -55,4 +56,42 @@ export function restingOffset(
   if (len < 0.001) return { ...fallback }
   if (len < minGap) return { x: (dx / len) * minGap, y: (dy / len) * minGap }
   return { x: dx, y: dy }
+}
+
+/**
+ * How far the ball's final on-screen spot must stay from the court's edge, given
+ * the coach's current ball size — not a fixed constant, since that size is
+ * adjustable at runtime. A little beyond the ball's own radius so the whole
+ * circle clears the edge, not just its center.
+ */
+export function ballEdgeMargin(ballRadius: number): number {
+  return ballRadius + 12
+}
+
+/**
+ * The same thing for a ball nobody is holding — and deliberately tighter.
+ *
+ * `ballEdgeMargin` exists to stop a ball riding a carrier near the sideline
+ * from sliding off screen, and its 12 units of slack are free there because
+ * nothing is ever *aimed* at the edge. A loose ball is the opposite: out of
+ * bounds is the whole reason the coach put it there. The apron outside the
+ * lines is only about 30 court units on half court, so at the largest ball
+ * size that slack would swallow it whole and make a baseline inbound
+ * impossible to draw.
+ *
+ * The radius alone is exactly enough to keep the puck wholly on the stage,
+ * which is all this needs to do. Used by every place a loose position is
+ * clamped — the drop, the resting render, and the playback anchor — so the
+ * three can't disagree and make the ball snap between them.
+ */
+export function looseBallMargin(ballRadius: number): number {
+  return ballRadius
+}
+
+export function clampToCourt(p: Point, courtType: CourtType, margin: number): Point {
+  const { width, height } = COURT_DIMENSIONS[courtType]
+  return {
+    x: Math.min(Math.max(p.x, margin), width - margin),
+    y: Math.min(Math.max(p.y, margin), height - margin),
+  }
 }

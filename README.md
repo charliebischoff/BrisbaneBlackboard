@@ -57,10 +57,13 @@ src/
     RouteLine.tsx            — renders a drawn route (styled per line type)
     Toolbar.tsx               — court type, mode, line type, playback controls
     RosterManager.tsx          — add/edit/remove players, put them on court
-    PlaysLibrary.tsx            — save/load/delete plays
+    PlaysGallery.tsx            — saved plays as diagrams: open, preview, edit
+    PlayDiagram.tsx              — one play drawn small, still or at a moment
+    ReplayPill.tsx                — save / back to board, under a replay
 
   lib/
     court.ts                — court image paths + pixel dimensions
+    playback.ts             — what a play looks like at any moment of it
     routeGeometry.ts        — math for drawing/animating freehand routes
     rosterStore.ts          — roster persistence (localStorage today)
     storage.ts               — saved-plays persistence (localStorage today)
@@ -124,8 +127,17 @@ calls a function it exposes.
   its own slot on the timeline, so playback shows it travelling there and
   then waiting; picking it up is too, so the player walks over *before* the
   ball attaches to them.
-- Play/pause/speed animation along drawn routes.
-- Save/load/delete plays, persisted to localStorage (capped at 100 plays).
+- **Record and play back.** Record, draw, Stop, Play. Playback is tidied: one
+  action after another in the order drawn, pauses removed, lines and pen marks
+  drawing themselves in as they happen.
+  - Play also replays a board that was never recorded — everything since the last
+    R (up to 30 movements) — in case Record was forgotten.
+  - R while recording restarts the take from its starting formation.
+  - The last recording is kept, even unsaved, until the next one replaces it.
+- **Plays gallery** — saved plays as diagrams, A–Z. Tap one to put it on the
+  court; the ▶ on a card previews it in place, one at a time. Rename and delete
+  are behind Edit. Opening a play leaves the live board waiting underneath.
+  Persisted to localStorage (capped at 100 plays).
 - Touch-friendly, sized for iPad.
 - Installable as a PWA — real service worker via `vite-plugin-pwa`
   (offline-capable), generated app icons in the team's navy/gold.
@@ -135,22 +147,11 @@ calls a function it exposes.
 - **Switching court type is a hard reset of positions/routes**, by design —
   a half-court formation doesn't obviously map onto full-court spacing, so
   no attempt is made to carry one across automatically.
-- **Multiple players animating with different start times** — every
-  player's route currently plays on the same 0–1 timeline. Staggering
-  (e.g. a screen finishing before the cutter goes) isn't in yet.
-- **Possession isn't time-aware during playback** — the gold ring reflects
-  who holds the ball *right now* in the editor, not at each moment as the
-  play animates. A proper fix ties it to the playback clock.
-- **Free-draw marks don't animate** — annotations drawn on the court are
-  static: visible from the first frame to the last, and they take no part in
-  the playback timeline. The agreed next step is to make them ordinary
-  single-track events (sorted by the `seq` they already carry, weighted by
-  path length like everything else) that pen themselves in, with
-  `durationSeconds` counting a mark as half a beat rather than a whole one.
-  `FreeDrawMarks` already takes the `reveal` prop that would drive it; what's
-  missing is a "polyline truncated at a fraction" helper beside
-  `pointAtFraction`, and `play()`'s early-return still ignores marks, so a
-  marks-only play wouldn't animate.
+- **One movement at a time** — playback never runs two actions together, so a
+  screen and the cut off it play one after the other. Drawing them "together"
+  would need a gesture of its own.
+- **Saved plays keep the squad they were recorded with** — opening one shows those
+  players, not whoever is on the court now.
 - **A mark can only be removed by undo or by "R"** — there's no tap-a-stroke
   to delete it, because a hit-testable stroke drawn over a player would
   swallow that player's presses. A stray early mark therefore costs the whole

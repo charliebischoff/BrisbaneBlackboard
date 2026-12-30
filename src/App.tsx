@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { usePlayEditor } from './hooks/usePlayEditor'
 import CourtEditor from './components/CourtEditor'
-import TopBar, { CollapseToggle } from './components/TopBar'
+import TopBar, { CollapseToggle, Transport } from './components/TopBar'
 import RosterModal from './components/RosterModal'
 import SettingsModal from './components/SettingsModal'
+import PlaysGallery from './components/PlaysGallery'
+import ReplayPill from './components/ReplayPill'
 import RotatePrompt from './components/RotatePrompt'
 import { useAppUpdate, applyUpdate } from './hooks/useAppUpdate'
 
@@ -16,7 +18,20 @@ export default function App() {
   // One opener, two ways in: the bar's roster button and a double-tap on a
   // player token. The token route is the only one that survives collapsing the
   // bar, which hides the button entirely.
-  const openRoster = useCallback(() => setIsRosterOpen(true), [])
+  // The roster edits the live board, so that has to be what's on screen first.
+  const { leaveWatch } = editor
+  const openRoster = useCallback(() => {
+    leaveWatch()
+    setIsRosterOpen(true)
+  }, [leaveWatch])
+  const [isPlaysOpen, setIsPlaysOpen] = useState(false)
+  const transport = {
+    isRecording: editor.isRecording,
+    isPlaying: editor.isPlaying,
+    canPlay: editor.canPlay,
+    onToggleRecord: editor.isRecording ? editor.stopRecording : editor.startRecording,
+    onTogglePlay: editor.togglePlay,
+  }
   // Lives here rather than inside TopBar because collapsing is not just about
   // the bar: it also flips the root layout axis and drops the court's padding,
   // which is where the extra court size actually comes from. Session-only on
@@ -79,6 +94,10 @@ export default function App() {
           onUndoLastAction={editor.undoLastAction}
           canUndoLastAction={editor.canUndoLastAction}
           onFlip={editor.flipBoard}
+          isRecording={editor.isRecording}
+          isBoardLocked={editor.watching?.source === 'saved'}
+          transport={transport}
+          onOpenPlays={() => setIsPlaysOpen(true)}
         />
       )}
 
@@ -112,12 +131,23 @@ export default function App() {
         <CourtEditor editor={editor} onOpenRoster={openRoster} />
 
         {isBarCollapsed && (
-          <CollapseToggle
-            isCollapsed
-            variant="floating"
-            onToggleCollapse={() => setIsBarCollapsed((v) => !v)}
-          />
+          <>
+            <CollapseToggle
+              isCollapsed
+              variant="floating"
+              onToggleCollapse={() => setIsBarCollapsed((v) => !v)}
+            />
+            <div className="absolute z-10 flex gap-2 top-[max(0.25rem,env(safe-area-inset-top))] right-[max(0.25rem,env(safe-area-inset-right))]">
+              <Transport {...transport} variant="floating" />
+            </div>
+          </>
         )}
+
+        {editor.isRecording && (
+          <div aria-hidden className="absolute inset-0 z-10 border-4 border-record pointer-events-none" />
+        )}
+
+        <ReplayPill editor={editor} />
 
         {ballHint && (
           <div className="absolute top-2 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-black/80 text-court-line text-sm font-body pointer-events-none">
@@ -131,7 +161,11 @@ export default function App() {
         {pendingErase && !ballHint && (
           <div className="absolute top-2 left-1/2 -translate-x-1/2 flex items-center gap-3 pl-4 pr-2 py-2 rounded-full bg-black/80 text-court-line text-sm font-body">
             <span>
-              {pendingErase.kind === 'routes' ? 'Token arrows erased' : 'Free-draw erased'}
+              {pendingErase.restartedTake
+                ? 'Recording restarted'
+                : pendingErase.kind === 'routes'
+                  ? 'Token arrows erased'
+                  : 'Free-draw erased'}
             </span>
             <button
               onClick={
@@ -148,7 +182,7 @@ export default function App() {
             not be allowed to sit on top of an erase-undo window, which does.
             Never auto-applies — the play on the board isn't saved anywhere, so
             reloading has to be a deliberate tap. */}
-        {updateReady && !isUpdateDismissed && !ballHint && !pendingErase && (
+        {updateReady && !editor.isRecording && !isUpdateDismissed && !ballHint && !pendingErase && (
           <div className="absolute top-2 left-1/2 -translate-x-1/2 flex items-center gap-2 pl-4 pr-2 py-2 rounded-full bg-black/80 text-court-line text-sm font-body">
             <span>Update ready</span>
             {/* Unfilled, so "Reload" stays the one obvious action of the two. */}
@@ -176,6 +210,15 @@ export default function App() {
           onRosterChanged={editor.syncCourtWithRoster}
           courtIsFull={editor.courtIsFull}
           onClose={() => setIsRosterOpen(false)}
+        />
+      )}
+
+      {isPlaysOpen && (
+        <PlaysGallery
+          take={editor.take}
+          onOpen={editor.watchSaved}
+          onOpenTake={editor.watchTake}
+          onClose={() => setIsPlaysOpen(false)}
         />
       )}
 

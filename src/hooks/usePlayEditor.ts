@@ -19,7 +19,6 @@ import {
   flipVector,
   lineSeqFloor,
   pathLength,
-  pointAtFraction,
   routeEndPoint,
 } from '../lib/routeGeometry'
 import {
@@ -31,10 +30,30 @@ import {
   substituteInStash,
   switchCourt,
 } from '../lib/courtBoard'
-import { nearestCatcher, restingOffset } from '../lib/ballPlacement'
-import { nextSeqAfter, normalizeSequence } from '../lib/playSequence'
+import {
+  ballEdgeMargin,
+  clampToCourt,
+  looseBallMargin,
+  nearestCatcher,
+  restingOffset,
+} from '../lib/ballPlacement'
+import {
+  ballAt,
+  buildTimeline,
+  durationOf,
+  flipPlay,
+  formationAt,
+  Formation,
+  hasActions,
+  isDrawable,
+  linesAt,
+  playersAt,
+  ReadyPlay,
+  readyPlay,
+} from '../lib/playback'
+import { nextSeqAfter } from '../lib/playSequence'
 import { rosterStore } from '../lib/rosterStore'
-import { localPlayStore } from '../lib/storage'
+import { lastTakeStore, localPlayStore, Take } from '../lib/storage'
 import {
   BALL_RADIUS,
   COURT_DIMENSIONS,
@@ -43,32 +62,7 @@ import {
   ballMinGap,
 } from '../lib/court'
 import { CourtSizes, Settings, settingsStore } from '../lib/settingsStore'
-
-/**
- * Everything that makes a play a play, in a form two versions can be compared by.
- * Used only to answer "has this changed since it was last saved?" — never stored,
- * so its exact shape doesn't matter as long as it's stable across renders.
- */
-function playSignatureOf(p: Pick<Play, 'courtType' | 'players' | 'routes' | 'ballHolderId'> & {
-  ballOffset: Point
-  ballLoose: Point | null
-  ballTransfers: BallTransfer[]
-  // Required, not optional: a marks-only edit is still an edit, and leaving it
-  // out of the signature would let the coach close a play they had annotated
-  // without ever being told it was unsaved.
-  marks: FreeDrawMark[]
-}): string {
-  return JSON.stringify([
-    p.courtType,
-    p.players,
-    p.routes,
-    p.ballHolderId,
-    p.ballOffset,
-    p.ballLoose,
-    p.ballTransfers,
-    p.marks,
-  ])
-}
+import { usePlaybackClock } from './usePlaybackClock'
 
 /**
  * - position: nudge players around, no drawing
@@ -115,44 +109,6 @@ export function passCatchRadius(playerRadius: number): number {
 
 /** Where the ball sits relative to its carrier until the coach drops it somewhere else. */
 const DEFAULT_BALL_OFFSET: Point = { x: ballMinGap(BALL_RADIUS), y: 0 }
-
-/**
- * How far the ball's final on-screen spot must stay from the court's edge, given
- * the coach's current ball size — not a fixed constant, since that size is
- * adjustable at runtime. A little beyond the ball's own radius so the whole
- * circle clears the edge, not just its center.
- */
-function ballEdgeMargin(ballRadius: number): number {
-  return ballRadius + 12
-}
-
-/**
- * The same thing for a ball nobody is holding — and deliberately tighter.
- *
- * `ballEdgeMargin` exists to stop a ball riding a carrier near the sideline
- * from sliding off screen, and its 12 units of slack are free there because
- * nothing is ever *aimed* at the edge. A loose ball is the opposite: out of
- * bounds is the whole reason the coach put it there. The apron outside the
- * lines is only about 30 court units on half court, so at the largest ball
- * size that slack would swallow it whole and make a baseline inbound
- * impossible to draw.
- *
- * The radius alone is exactly enough to keep the puck wholly on the stage,
- * which is all this needs to do. Used by every place a loose position is
- * clamped — the drop, the resting render, and the playback anchor — so the
- * three can't disagree and make the ball snap between them.
- */
-function looseBallMargin(ballRadius: number): number {
-  return ballRadius
-}
-
-function clampToCourt(p: Point, courtType: CourtType, margin: number): Point {
-  const { width, height } = COURT_DIMENSIONS[courtType]
-  return {
-    x: Math.min(Math.max(p.x, margin), width - margin),
-    y: Math.min(Math.max(p.y, margin), height - margin),
-  }
-}
 
 /**
  * Default 5-player spots, tuned by eye against each court image — these are
@@ -238,11 +194,21 @@ function buildDefaultPlayers(courtType: CourtType): Player[] {
   }))
 }
 
-/** Playback pacing. Each action gets a slice of the clock proportional to its path length. */
-const MIN_ACTION_WEIGHT = 40 // court units — floor, so a tiny stroke still gets a readable slice
-const SECONDS_PER_ACTION = 1.2
-const MIN_DURATION_SECONDS = 3.5
-const MAX_DURATION_SECONDS = 12
+/**
+ * A play being watched instead of the live board. The live board sits untouched
+ * underneath, which is what makes leaving free: there is nothing to restore.
+ *
+ * - take: the last recording
+ * - board: the live board itself, replayed without having been recorded
+ * - saved: opened from the gallery
+ */
+interface Watching {
+  play: ReadyPlay
+  source: 'take' | 'board' | 'saved'
+}
+
+/** Tenths of a court unit. Raw pointer quotients are ~3x the bytes for nothing visible. */
+const tenth = (p: Point): Point => ({ x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 })
 
 interface DrawGesture {
   playerId: string
@@ -265,12 +231,12 @@ type PendingErase =
       ballHolderId: string | null
       ballLoosePos: Point | null
       seq: number
+      /** Only when R restarted a recording, which takes the annotations too. */
+      marks?: FreeDrawMark[]
     }
   | { kind: 'marks'; marks: FreeDrawMark[]; seq: number }
 
 export function usePlayEditor() {
-  const [playId, setPlayId] = useState(() => uuid())
-  const [playName, setPlayName] = useState('Untitled Play')
   const [courtType, setCourtTypeRaw] = useState<CourtType>('half')
   const [players, setPlayers] = useState<Player[]>(() => buildDefaultPlayers('half'))
   const [routes, setRoutes] = useState<PlayerRoute[]>([])
@@ -321,29 +287,44 @@ export function usePlayEditor() {
   /** A new edit supersedes an erase of the same kind — restoring over it would bin this work. */
   const supersedeErase = useCallback(
     (kind: PendingErase['kind']) =>
-      setPendingErase((prev) => (prev?.kind === kind ? null : prev)),
+      setPendingErase((prev) =>
+        prev?.kind === kind || (prev?.kind === 'routes' && prev.marks) ? null : prev,
+      ),
     [],
   )
 
-  // The play as it was last persisted or loaded, and its signature.
-  // null = nothing to revert to; this play has never been written.
-  const [savedPlay, setSavedPlay] = useState<Play | null>(null)
-  const [savedSignature, setSavedSignature] = useState<string | null>(null)
-
-  const [isPlaying, setIsPlaying] = useState(false)
+  // --- Recording and watching --------------------------------------------
+  const [isRecording, setIsRecording] = useState(false)
+  /** The last recording, saved or not. Survives a reload. */
+  const [take, setTake] = useState<Take | null>(() => {
+    const last = lastTakeStore.get()
+    return last && isDrawable(last.play) ? last : null
+  })
+  /** Whether to offer Save on screen. Withdrawn as soon as the coach moves on; the gallery still has it. */
+  const [offerSave, setOfferSave] = useState(false)
+  const [watching, setWatching] = useState<Watching | null>(null)
   const [speed, setSpeed] = useState(1) // 0.5x - 2x
-  const [playbackT, setPlaybackT] = useState(0)
+
+  const watchTimeline = useMemo(() => (watching ? buildTimeline(watching.play) : []), [watching])
+  const clock = usePlaybackClock(durationOf(watchTimeline), speed)
+  const { t: playbackT, isPlaying, reset: resetClock } = clock
+
+  /** Back to the live board, exactly as it was left. */
+  const leaveWatch = useCallback(() => {
+    resetClock()
+    setWatching(null)
+  }, [resetClock])
 
   /** Display settings, loaded once from localStorage and written through on change. */
   const [settings, setSettings] = useState<Settings>(() => settingsStore.get())
   // Absolute court units, per court type. Deriving from `courtType` rather than
   // storing a live pair is what makes sizes survive `setCourtType`'s reset the
   // way roster selection does — switching courts just reads the other slot.
-  const currentSizes = settings.sizes[courtType]
+  // The court on *screen*, which is a watched play's own while there is one.
+  const shownCourtType = watching ? watching.play.courtType : courtType
+  const currentSizes = settings.sizes[shownCourtType]
   const currentBallRadius = currentSizes.ballRadius
   const currentPlayerRadius = currentSizes.playerRadius
-  const rafRef = useRef<number | null>(null)
-  const lastTsRef = useRef<number | null>(null)
 
   /**
    * Global authoring order, shared by route segments and ball transfers. Rebased
@@ -369,6 +350,9 @@ export function usePlayEditor() {
    * the survivors drawn exactly where they were.
    */
   useEffect(() => {
+    // A recording keeps everything, however long: pruning its front would lose
+    // the start of the play. The board is cleared when it stops.
+    if (isRecording) return
     // Marks deliberately sit this one out (`[]`, not `marks`): they rank with
     // lines in the *visible* budget but keep their own, higher `MAX_MARKS`
     // storage ceiling. Counting them here would prune routes early.
@@ -396,7 +380,7 @@ export function usePlayEditor() {
         .filter((route) => route.segments.length > 0),
     )
     setBallTransfers((prev) => prev.filter((t) => t.seq >= floor))
-  }, [routes, ballTransfers])
+  }, [routes, ballTransfers, isRecording])
 
   /**
    * The cutoff below which lines have aged off the board and must stay off.
@@ -468,8 +452,6 @@ export function usePlayEditor() {
 
   // --- Court type -------------------------------------------------------
 
-  const stopPlaybackRef = useRef<() => void>(() => {})
-
   /**
    * Switching court types changes the coordinate space entirely (different
    * aspect ratio, different basket placement) — a half-court formation doesn't
@@ -484,7 +466,13 @@ export function usePlayEditor() {
    * button restore the other court's work.
    */
   const setCourtType = useCallback((type: CourtType) => {
-    stopPlaybackRef.current()
+    // A recording is one play on one court.
+    if (isRecording) return
+    leaveWatch()
+    setOfferSave(false)
+    // Watching a play from the other court, then tapping your own court's tab:
+    // leaving was the whole request.
+    if (type === courtType) return
 
     // Not `DEFAULT_BALL_OFFSET`: that's a fixed distance from the default sizes,
     // and the incoming court has its own. Dropping the puck there after a switch
@@ -535,9 +523,10 @@ export function usePlayEditor() {
     setSelectedPlayerId(null)
     setDrawGesture(null)
     setMarkGesture(null)
-    setPlaybackT(0)
     setPendingErase(null)
   }, [
+    isRecording,
+    leaveWatch,
     settings,
     courtType,
     players,
@@ -564,6 +553,18 @@ export function usePlayEditor() {
    */
   const flipBoard = useCallback(
     (axis: FlipAxis) => {
+      if (watching) {
+        const flipped = flipPlay(watching.play, axis)
+        setWatching({ ...watching, play: flipped })
+        // A saved play is only being looked at: neither the copy in the gallery
+        // nor the board waiting underneath should turn round with it.
+        if (watching.source === 'saved') return
+        if (watching.source === 'take' && take) {
+          const next = { ...take, play: flipped }
+          setTake(next)
+          lastTakeStore.set(next)
+        }
+      }
       const dims = COURT_DIMENSIONS[courtType]
       const pt = (p: Point) => flipPoint(p, axis, dims)
       const flipPlayers = (list: Player[]) => list.map((p) => ({ ...p, ...pt({ x: p.x, y: p.y }) }))
@@ -602,6 +603,7 @@ export function usePlayEditor() {
           ballTransfers: flipTransfers(prev.ballTransfers),
           ballOffset: flipVector(prev.ballOffset, axis),
           ballLoosePos: prev.ballLoosePos ? pt(prev.ballLoosePos) : null,
+          marks: prev.marks && flipMarks(prev.marks),
         }
       })
       // A stroke half-drawn against the old orientation has no mirrored meaning.
@@ -609,7 +611,7 @@ export function usePlayEditor() {
       setBallGesture(null)
       setMarkGesture(null)
     },
-    [courtType],
+    [courtType, watching, take],
   )
 
   // --- Roster <-> court ------------------------------------------------
@@ -805,8 +807,7 @@ export function usePlayEditor() {
     // had been retired when it was drawn.
     setRetiredSeq(best.floorBefore ?? -Infinity)
 
-    stopPlaybackRef.current()
-    setPlaybackT(0)
+    leaveWatch()
     setDrawGesture(null)
     setBallGesture(null)
     setMarkGesture(null)
@@ -817,13 +818,13 @@ export function usePlayEditor() {
       if (!route) return
       const trimmedSegments = route.segments.slice(0, -1)
   
-      const currentPlayer = players.find((p) => p.id === targetId)
-      const revertedPos = routeEndPoint(
-        trimmedSegments.length > 0 ? { ...route, segments: trimmedSegments } : undefined,
-        currentPlayer ? { x: currentPlayer.x, y: currentPlayer.y } : { x: 0, y: 0 },
-      )
-  
-      setPlayers((prev) => prev.map((p) => (p.id === targetId ? { ...p, x: revertedPos.x, y: revertedPos.y } : p)))
+      // With strokes left, the player stands at the end of the last one and their
+      // authored start must not move — playback begins from it. With none left,
+      // they go back to where the removed stroke set off from.
+      const origin = route.segments[route.segments.length - 1].points[0]
+      if (trimmedSegments.length === 0 && origin) {
+        setPlayers((prev) => prev.map((p) => (p.id === targetId ? { ...p, x: origin.x, y: origin.y } : p)))
+      }
       setRoutes((prev) =>
         trimmedSegments.length > 0
           ? prev.map((r) => (r.playerId === targetId ? { ...r, segments: trimmedSegments } : r))
@@ -856,13 +857,107 @@ export function usePlayEditor() {
       }
       setBallTransfers((prev) => prev.slice(0, -1))
     }
-  }, [routes, ballTransfers, marks, players, restingPositions])
+  }, [routes, ballTransfers, marks, restingPositions, leaveWatch])
 
   const canUndoLastAction = useMemo(
-    () => routes.some((r) => r.segments.length > 0) || ballTransfers.length > 0 || marks.length > 0,
+    () => hasActions({ routes, ballTransfers, marks }),
     [routes, ballTransfers, marks],
   )
-  
+
+  // Moving on is the answer to "save this?". The take itself is kept regardless.
+  useEffect(() => {
+    if (canUndoLastAction && !watching) setOfferSave(false)
+  }, [canUndoLastAction, watching])
+
+  /** The live board as a play: where everyone started, and everything drawn since. */
+  const snapshot = useCallback((): Play => {
+    const now = new Date().toISOString()
+    const line = <L extends { points: Point[] }>(l: L): L => ({ ...l, points: l.points.map(tenth) })
+    return {
+      id: uuid(),
+      name: '',
+      createdAt: now,
+      updatedAt: now,
+      players: players.map((p) => {
+        // Where their first stroke sets off from, not the stored spot: on a long
+        // unrecorded board the oldest lines have been pruned, and the two differ.
+        const first = routes.find((r) => r.playerId === p.id)?.segments[0]?.points[0]
+        return { ...p, ...tenth(first ?? p) }
+      }),
+      routes: routes.map((r) => ({ ...r, segments: r.segments.map(line) })),
+      courtType,
+      ballHolderId,
+      ballOffset,
+      ballLoose: ballLoosePos,
+      ballTransfers: ballTransfers.map(line),
+      marks,
+      isFormationOnly: routes.every((r) => r.segments.length === 0) && ballTransfers.length === 0,
+    }
+  }, [players, routes, courtType, ballHolderId, ballOffset, ballLoosePos, ballTransfers, marks])
+
+  // --- Between watching and drawing --------------------------------------
+
+  /** Drops every line and lays the board out as `formation`. */
+  const layOut = useCallback((formation: Formation) => {
+    setPlayers(formation.players)
+    setRoutes([])
+    setBallTransfers([])
+    setMarks([])
+    setBallHolderId(formation.ballHolderId)
+    setBallOffset(formation.ballOffset)
+    setBallLoosePos(formation.ballLoosePos)
+    // `seqRef` is left running: order only has to increase, and a counter that
+    // never goes back can't land a new line under an old cutoff.
+    setRetiredSeq(-Infinity)
+    setPendingErase(null)
+    setSelectedPlayerId(null)
+    setDrawGesture(null)
+    setBallGesture(null)
+    setMarkGesture(null)
+    setBallHint(null)
+  }, [])
+
+  /** Makes the watched play's formation at time `t` the live board. */
+  const adoptWatched = useCallback(
+    (t: number): Formation | null => {
+      if (!watching) return null
+      const { play } = watching
+      const formation = formationAt(play, watchTimeline, t, currentBallRadius)
+      // Both courts always hold the same squad. If this play brings a different
+      // one, or a different court, the other board no longer matches it.
+      const sameSquad =
+        play.players.length === players.length &&
+        play.players.every((p) => players.some((q) => q.id === p.id))
+      if (!sameSquad || play.courtType !== courtType) courtStash.current = {}
+      setCourtTypeRaw(play.courtType)
+      layOut(formation)
+      leaveWatch()
+      return formation
+    },
+    [watching, watchTimeline, currentBallRadius, players, courtType, layOut, leaveWatch],
+  )
+
+  /**
+   * Every press that starts drawing comes through here. Returns the board to draw
+   * on, or null if the press should do nothing.
+   *
+   * Watching isn't authoring, so a finger on a moving play is ignored. At rest,
+   * drawing continues from exactly what is on screen. A gallery play is the
+   * exception — a stray palm there would cost the board underneath — so it takes
+   * the explicit "Draw on it" button instead.
+   */
+  const beginEdit = useCallback((): { players: Player[]; routes: PlayerRoute[] } | null => {
+    if (isPlaying) return null
+    if (!watching) return { players, routes }
+    if (watching.source === 'saved') return null
+    if (watching.source === 'board') {
+      leaveWatch()
+      return { players, routes }
+    }
+    const formation = adoptWatched(playbackT)
+    return formation && { players: formation.players, routes: [] }
+  }, [isPlaying, watching, players, routes, leaveWatch, adoptWatched, playbackT])
+
   /*
    * Substitutes one on-court player for another roster player, in place — same
    * exact spot, same drawn routes, same ball history, just relabeled. Deliberately
@@ -923,15 +1018,13 @@ export function usePlayEditor() {
       // One gesture at a time. A second finger landing mid-stroke would replace
       // the live one, silently binning the first player's half-drawn route.
       if (drawGesture || ballGesture || markGesture) return
+      if (!beginEdit()) return
       // A new edit supersedes the erase — restoring after it would bin this work.
       supersedeErase('routes')
-      // Editing and the playback clock don't mix — drop back to the resting board.
-      stopPlaybackRef.current()
-      setPlaybackT(0)
       setBallHint(null)
       setBallGesture([{ x, y }])
     },
-    [mode, drawGesture, ballGesture, markGesture, supersedeErase],
+    [mode, drawGesture, ballGesture, markGesture, supersedeErase, beginEdit],
   )
 
   const extendBallDrag = useCallback((x: number, y: number) => {
@@ -1072,12 +1165,17 @@ export function usePlayEditor() {
   const setCourtSize = useCallback((key: keyof CourtSizes, value: number) => {
     const next = settingsStore.save({
       ...settings,
-      sizes: { ...settings.sizes, [courtType]: { ...settings.sizes[courtType], [key]: value } },
+      sizes: {
+        ...settings.sizes,
+        [shownCourtType]: { ...settings.sizes[shownCourtType], [key]: value },
+      },
     })
     setSettings(next)
+    // The live ball only cares about the live court's sizes.
+    if (shownCourtType !== courtType) return
     const size = next.sizes[courtType]
     pushBallClear(ballMinGap(size.ballRadius, size.playerRadius))
-  }, [settings, courtType, pushBallClear])
+  }, [settings, courtType, shownCourtType, pushBallClear])
 
   const setBallRadius = useCallback((value: number) => {
     setCourtSize('ballRadius', value)
@@ -1113,19 +1211,17 @@ export function usePlayEditor() {
       // Same single-gesture rule as the ball: a second finger must not steal an
       // in-progress stroke.
       if (drawGesture || ballGesture || markGesture) return
+      const board = beginEdit()
+      if (!board) return
       // A new edit supersedes the erase — restoring after it would bin this work.
       supersedeErase('routes')
-      const player = players.find((p) => p.id === playerId)
+      const player = board.players.find((p) => p.id === playerId)
       if (!player) return
-      // Same as the ball: a press means "edit", so the clock goes back to rest
-      // rather than leaving the token rendered at a playback position.
-      stopPlaybackRef.current()
-      setPlaybackT(0)
-      const route = routes.find((r) => r.playerId === playerId)
+      const route = board.routes.find((r) => r.playerId === playerId)
       const start = routeEndPoint(route, { x: player.x, y: player.y })
       setDrawGesture({ playerId, points: [start] })
     },
-    [mode, players, routes, drawGesture, ballGesture, markGesture, supersedeErase],
+    [mode, beginEdit, drawGesture, ballGesture, markGesture, supersedeErase],
   )
 
   /** Appends a point to the in-progress gesture — called on pointer move while dragging. */
@@ -1244,22 +1340,16 @@ export function usePlayEditor() {
    */
   const startMarkGesture = useCallback(
     (x: number, y: number) => {
-      // Watching a play is not authoring. With the whole court inkable, a stray
-      // finger mid-demo would otherwise stop the animation and reset the clock.
-      if (isPlaying) return
       // Same single-gesture rule as routes and the ball.
       if (drawGesture || ballGesture || markGesture) return
+      if (!beginEdit()) return
       // Only the free-draw undo: a new scribble supersedes the offer to restore
       // erased scribbles, but it no longer has anything to do with the token
       // arrows, so the "R" undo is left standing.
       supersedeErase('marks')
-      // A press means "edit", so the clock goes back to rest rather than leaving
-      // the board rendered mid-playback.
-      stopPlaybackRef.current()
-      setPlaybackT(0)
       setMarkGesture([{ x, y }])
     },
-    [isPlaying, drawGesture, ballGesture, markGesture, supersedeErase],
+    [beginEdit, drawGesture, ballGesture, markGesture, supersedeErase],
   )
 
   /** Appends a point to the in-progress stroke, at the same spacing routes use. */
@@ -1293,22 +1383,40 @@ export function usePlayEditor() {
     setMarks((prev) => [...prev, { id: uuid(), points: snapped, ...stamp }].slice(-MAX_MARKS))
   }, [markGesture, stampLine])
 
-  /**
-   * How much of a mark to draw, as a fraction, or null for "all of it".
-   *
-   * Always null today — marks are static annotation and take no part in the
-   * playback clock. It exists as a function per mark so that when marks do join
-   * the timeline, this body reads `playbackT` against that mark's window and the
-   * renderer doesn't change at all. `playbackT === 0` will mean authoring, i.e.
-   * null, matching how `displayPlayers` and `ballPosition` already decide.
-   */
-  const markReveal = useCallback((_mark: FreeDrawMark): number | null => null, [])
-
   const clearRoute = useCallback((playerId: string) => {
     setRoutes((prev) => prev.filter((r) => r.playerId !== playerId))
   }, [])
 
   const clearAllRoutes = useCallback(() => {
+    // R after watching a recording means "from the top": its starting formation.
+    if (watching?.source === 'take') {
+      adoptWatched(0)
+      return
+    }
+    leaveWatch()
+
+    // R mid-recording restarts the take. `players` still holds the starting
+    // formation, because recording keeps all movement in the routes — so unlike
+    // the ordinary erase below, nobody's end position is banked.
+    if (isRecording) {
+      if (!hasActions({ routes, ballTransfers, marks })) return
+      const start = readyPlay(snapshot(), DEFAULT_BALL_OFFSET)
+      const formation = formationAt(start, buildTimeline(start), 0, currentBallRadius)
+      layOut({ ...formation, players })
+      setPendingErase({
+        kind: 'routes',
+        players,
+        routes,
+        ballTransfers,
+        ballOffset,
+        ballHolderId,
+        ballLoosePos,
+        marks,
+        seq: seqRef.current,
+      })
+      return
+    }
+
     // Nothing to erase, nothing to say. Matters now that there is one undo slot:
     // without this, R on an arrow-free board would take over the pill and bin a
     // live free-draw undo for a press that changed nothing. Same guard the
@@ -1352,7 +1460,23 @@ export function usePlayEditor() {
     // just wiped, a bare rebase would hand the next stroke a seq under the
     // cutoff — drawn and invisible in the same gesture.
     seqRef.current = Math.max(nextSeqAfter([], [], marks), visibleFloor + 1)
-  }, [routes, players, ballTransfers, marks, ballOffset, ballHolderId, ballLoosePos, visibleFloor])
+  }, [
+    routes,
+    players,
+    ballTransfers,
+    marks,
+    ballOffset,
+    ballHolderId,
+    ballLoosePos,
+    visibleFloor,
+    watching,
+    adoptWatched,
+    leaveWatch,
+    isRecording,
+    snapshot,
+    currentBallRadius,
+    layOut,
+  ])
 
   /** Puts back exactly what the last token-arrow erase took. One level only. */
   const undoClearAll = useCallback(() => {
@@ -1363,6 +1487,7 @@ export function usePlayEditor() {
     setBallOffset(pendingErase.ballOffset)
     setBallHolderId(pendingErase.ballHolderId)
     setBallLoosePos(pendingErase.ballLoosePos)
+    if (pendingErase.marks) setMarks(pendingErase.marks)
     // Not simply the banked value: marks drawn *since* the erase were stamped
     // from the rebased counter, so winding it back would let the next stroke
     // collide with one of them. Take whichever is higher.
@@ -1377,13 +1502,14 @@ export function usePlayEditor() {
    */
   const clearAllMarks = useCallback(() => {
     if (marks.length === 0) return
+    leaveWatch()
     setPendingErase({ kind: 'marks', marks, seq: seqRef.current })
     setMarks([])
     // Same rebase reasoning as `clearAllRoutes`, mirrored: the lines are what
     // survives here, so the counter settles just above them — and no lower than
     // the cutoff, for the reason spelled out there.
     seqRef.current = Math.max(nextSeqAfter(routes, ballTransfers, []), visibleFloor + 1)
-  }, [marks, routes, ballTransfers, visibleFloor])
+  }, [marks, routes, ballTransfers, visibleFloor, leaveWatch])
 
   /** Puts back exactly what the last free-draw erase took. One level only. */
   const undoClearMarks = useCallback(() => {
@@ -1395,486 +1521,200 @@ export function usePlayEditor() {
 
   const dismissErase = useCallback(() => setPendingErase(null), [])
 
-  // --- Playback -----------------------------------------------------
+  // --- Record, play, save ----------------------------------------------
 
-  /**
-   * The play as an ordered schedule: every drawn action — player strokes and ball
-   * throws alike — in the order the coach authored it, each occupying its own
-   * window of the 0→1 clock. Actions never overlap; a play is a chain of one
-   * thing after another, which is what makes "A cuts, A passes, B cuts" read
-   * correctly instead of happening all at once.
-   *
-   * Window length is proportional to path length (floored, so a flick of a stroke
-   * doesn't flash past), so a long cut takes longer than a short one.
-   */
-  const timeline = useMemo(() => {
-    type Event = {
-      seq: number
-      kind: 'move' | 'transfer'
-      playerId?: string
-      /** null on a transfer = the floor, not a player. See BallTransfer. */
-      fromId?: string | null
-      toId?: string | null
-      points: Point[]
-      weight: number
-      tStart: number
-      tEnd: number
-    }
-
-    const events: Event[] = []
-    for (const route of routes) {
-      for (const segment of route.segments) {
-        events.push({
-          seq: segment.seq,
-          kind: 'move',
-          playerId: route.playerId,
-          points: segment.points,
-          weight: Math.max(pathLength(segment.points), MIN_ACTION_WEIGHT),
-          tStart: 0,
-          tEnd: 0,
-        })
-      }
-    }
-    for (const transfer of ballTransfers) {
-      events.push({
-        seq: transfer.seq,
-        kind: 'transfer',
-        fromId: transfer.fromId,
-        toId: transfer.toId,
-        points: transfer.points,
-        weight: Math.max(pathLength(transfer.points), MIN_ACTION_WEIGHT),
-        tStart: 0,
-        tEnd: 0,
+  const startRecording = useCallback(() => {
+    // Recording again after watching usually means "that wasn't right", so it
+    // starts from the play's own formation rather than wherever it finished.
+    const again = watching && watching.source !== 'board' ? adoptWatched(0) : null
+    if (!again) {
+      leaveWatch()
+      layOut({
+        players: players.map((p) => ({ ...p, ...(restingPositions.get(p.id) ?? {}) })),
+        ballHolderId,
+        ballOffset,
+        ballLoosePos,
       })
     }
-
-    events.sort((a, b) => a.seq - b.seq)
-
-    const total = events.reduce((sum, e) => sum + e.weight, 0)
-    let running = 0
-    for (const e of events) {
-      e.tStart = total > 0 ? running / total : 0
-      running += e.weight
-      e.tEnd = total > 0 ? running / total : 1
-    }
-    return events
-  }, [routes, ballTransfers])
-
-  /**
-   * Where each player is at time t, by their own actions only: inside an active
-   * window they travel along that one stroke; outside it they stand still — at
-   * the end of their last finished action, or at their start spot before their
-   * first one.
-   */
-  const playerPositionsAt = useCallback(
-    (t: number): Map<string, Point> => {
-      const map = new Map<string, Point>()
-      for (const event of timeline) {
-        if (event.kind !== 'move' || !event.playerId) continue
-        if (t <= event.tStart) continue
-        if (t >= event.tEnd) {
-          map.set(event.playerId, event.points[event.points.length - 1])
-          continue
-        }
-        const span = event.tEnd - event.tStart
-        const localT = span > 0 ? (t - event.tStart) / span : 1
-        map.set(event.playerId, pointAtFraction(event.points, localT))
-      }
-      return map
-    },
-    [timeline],
-  )
-
-  /** Seconds for the whole play at 1x — grows with how much there is to watch. */
-  const durationSeconds = useMemo(
-    () =>
-      Math.min(
-        MAX_DURATION_SECONDS,
-        Math.max(MIN_DURATION_SECONDS, SECONDS_PER_ACTION * timeline.length),
-      ),
-    [timeline],
-  )
-  const durationRef = useRef(durationSeconds)
-  durationRef.current = durationSeconds
-
-  const stopPlayback = useCallback(() => {
-    setIsPlaying(false)
-    if (rafRef.current) cancelAnimationFrame(rafRef.current)
-    rafRef.current = null
-    lastTsRef.current = null
-  }, [])
-  stopPlaybackRef.current = stopPlayback
-
-  const tick = useCallback(
-    (ts: number) => {
-      if (lastTsRef.current == null) lastTsRef.current = ts
-      const dt = (ts - lastTsRef.current) / 1000
-      lastTsRef.current = ts
-
-      setPlaybackT((prev) => {
-        // Read through a ref so a mid-play edit can't stale-close the clock.
-        const next = prev + (dt * speed) / durationRef.current
-        if (next >= 1) {
-          stopPlayback()
-          return 1
-        }
-        return next
-      })
-
-      rafRef.current = requestAnimationFrame(tick)
-    },
-    [speed, stopPlayback],
-  )
-
-  const play = useCallback(() => {
-    // A play with nothing but ball movement is still worth animating.
-    if (!routes.some((r) => r.segments.length > 0) && ballTransfers.length === 0) return
-    setIsPlaying(true)
-    lastTsRef.current = null
-    rafRef.current = requestAnimationFrame(tick)
-  }, [routes, ballTransfers, tick])
-
-  const pause = useCallback(() => stopPlayback(), [stopPlayback])
-
-  const resetPlayback = useCallback(() => {
-    stopPlayback()
-    setPlaybackT(0)
-  }, [stopPlayback])
-
-  /** Player positions to render right now — animated if a route exists and playback has progressed, static otherwise. */
-  const displayPlayers = useMemo(() => {
-    if (playbackT === 0) return players
-    const at = playerPositionsAt(playbackT)
-    return players.map((p) => {
-      const pos = at.get(p.id)
-      return pos ? { ...p, x: pos.x, y: pos.y } : p
-    })
-  }, [players, playerPositionsAt, playbackT])
-
-  /**
-   * What the court actually renders. Same as displayPlayers except at rest in
-   * drag mode, where a player stands at the end of their route — that's what
-   * makes dragging look like the player moved.
-   */
-  const renderPlayers = useMemo(() => {
-    if (mode !== 'drag') return displayPlayers
-    // A live gesture wins over the clock: pressing a token resets playback to 0
-    // anyway, but rendering the tip unconditionally means the token never lags a
-    // frame behind that reset.
-    const dragging = drawGesture && drawGesture.points.length > 0 ? drawGesture : null
-    if (playbackT !== 0 && !dragging) return displayPlayers
-    return players.map((p) => {
-      // Mid-drag the gesture hasn't been committed to a route yet, so follow its
-      // tip directly — that's what makes the player appear to move with the cursor.
-      if (dragging?.playerId === p.id) {
-        const tip = dragging.points[dragging.points.length - 1]
-        return { ...p, x: tip.x, y: tip.y }
-      }
-      const pos = restingPositions.get(p.id)
-      return pos ? { ...p, x: pos.x, y: pos.y } : p
-    })
-  }, [displayPlayers, players, restingPositions, playbackT, mode, drawGesture])
-
-  /**
-   * The ball, derived from wherever the tokens already are rather than from a
-   * path of its own — so it stays glued to its carrier with zero drift, and
-   * playback needs no second animation engine.
-   *
-   * Each throw has an authored window on the timeline, same as every other
-   * action. Inside it the ball lerps between the two players' live positions;
-   * outside it the ball is simply held by whoever owns it at that moment — or
-   * lying still on the floor, if nobody does.
-   */
-  const ballPosition = useMemo<Point | null>(() => {
-      const margin = ballEdgeMargin(currentBallRadius)
-      const looseMargin = looseBallMargin(currentBallRadius)
-      const byId = new Map(renderPlayers.map((p) => [p.id, p]))
-      const at = (id: string | null): Point | null => {
-        const p = id ? byId.get(id) : undefined
-        return p ? { x: p.x, y: p.y } : null
-      }
-      const held = (id: string | null): Point | null => {
-        const pos = at(id)
-        return pos ? clampToCourt({ x: pos.x + ballOffset.x, y: pos.y + ballOffset.y }, courtType, margin) : null
-      }
-      /** Where the ball sits with nothing animating — in hand, or on the floor. */
-      const atRest = (): Point | null =>
-        ballHolderId
-          ? held(ballHolderId)
-          : ballLoosePos
-            ? clampToCourt(ballLoosePos, courtType, looseMargin)
-            : null
-
-    /**
-     * Where the ball attaches to one end of a throw. `ballOffset` is a single
-     * global value — the offset from the *last* drop — so using it for every
-     * carrier puts earlier throws in the wrong place. Each transfer's own stored
-     * line already records both attachment points, so read the offset back off it,
-     * relative to that player's resting spot, and hang it on their live position.
-     */
-    const onThrow = (id: string | null | undefined, points: Point[], end: 0 | 1, tAt: number): Point | null => {
-      const anchor = points.length > 1 ? points[end === 0 ? 0 : points.length - 1] : null
-      // The floor end of a pickup or a put-down. There is no player to hang it
-      // on and nothing to rebase against — the stored point is simply where the
-      // ball lay. Guarding here is what keeps a null id out of the lookup below.
-      if (id == null) return anchor ? clampToCourt(anchor, courtType, looseMargin) : null
-      const pos = at(id)
-      if (!pos) return null
-      // The anchor is absolute, recorded against where the player stood *when the
-      // throw was drawn* — which is only the end of their whole route if they never
-      // drew anything afterwards. Reading it back against `restingPositions` (the
-      // end of everything) turns every later-drawn segment into ball drift, and a
-      // couple of cuts is enough to fling it off court. Rebase on the position the
-      // throw actually happened from: where the player is at the throw's own slot
-      // on the timeline.
-      const start = players.find((p) => p.id === id)
-      const rest = playerPositionsAt(tAt).get(id) ?? (start ? { x: start.x, y: start.y } : undefined)
-      if (!anchor || !rest) return clampToCourt({ x: pos.x + ballOffset.x, y: pos.y + ballOffset.y }, courtType, margin)
-      return clampToCourt({ x: pos.x + (anchor.x - rest.x), y: pos.y + (anchor.y - rest.y) },courtType,margin,)}
-
-    const throws = timeline.filter((e) => e.kind === 'transfer')
-    if (throws.length === 0) return atRest()
-
-    // At rest the court shows the *end* state — players stand at the end of
-    // their routes, so the ball sits with whoever ended up holding it, exactly
-    // where it was dropped. The transfer timeline below only applies once
-    // playback is running.
-    if (playbackT === 0) return atRest()
-
-    for (let k = 0; k < throws.length; k++) {
-      const t = throws[k]
-      // Waiting to be thrown: sit on the tail of this throw, or on the head of the
-      // previous one, so entering a flight never makes the ball jump. A null end
-      // is the floor, and `onThrow` reads the stored point straight back — which
-      // is exactly what makes the ball lie still until someone collects it.
-      if (playbackT < t.tStart) {
-        return k === 0
-          ? onThrow(t.fromId, t.points, 0, t.tStart)
-          : onThrow(throws[k - 1].toId, throws[k - 1].points, 1, throws[k - 1].tStart)
-      }
-      if (playbackT < t.tEnd) {
-        const from = onThrow(t.fromId, t.points, 0, t.tStart)
-        const to = onThrow(t.toId, t.points, 1, t.tStart)
-        if (!from || !to) return from ?? to
-        const span = t.tEnd - t.tStart
-        const f = span > 0 ? (playbackT - t.tStart) / span : 1
-        return { x: from.x + (to.x - from.x) * f, y: from.y + (to.y - from.y) * f }
-      }
-    }
-    const last = throws[throws.length - 1]
-    return onThrow(last.toId, last.points, 1, last.tStart)
+    setOfferSave(false)
+    setIsRecording(true)
   }, [
-    renderPlayers,
+    watching,
+    adoptWatched,
+    leaveWatch,
+    layOut,
     players,
-    timeline,
+    restingPositions,
     ballHolderId,
-    ballLoosePos,
     ballOffset,
-    playerPositionsAt,
-    playbackT,
-    courtType,
-    currentBallRadius,
+    ballLoosePos,
   ])
 
-  // --- Save / load ----------------------------------------------------
+  const stopRecording = useCallback(() => {
+    setIsRecording(false)
+    if (!hasActions({ routes, ballTransfers, marks })) {
+      // Nothing to keep, so the previous recording isn't overwritten.
+      setBallHint('Nothing was drawn, so nothing was recorded')
+      return
+    }
+    const play = readyPlay(snapshot(), DEFAULT_BALL_OFFSET)
+    const next = { play, saved: false }
+    setTake(next)
+    lastTakeStore.set(next)
+    // The live board goes back to the start of the play, so it matches what is
+    // on screen whichever way the coach leaves the recording.
+    layOut(formationAt(play, buildTimeline(play), 0, currentBallRadius))
+    resetClock()
+    setWatching({ play, source: 'take' })
+    setOfferSave(true)
+  }, [routes, ballTransfers, marks, snapshot, layOut, currentBallRadius, resetClock])
 
-  const toPlaySnapshot = useCallback(
-    (name: string): Play => {
-      const now = new Date().toISOString()
-      return {
-        id: playId,
-        name,
-        createdAt: now,
-        updatedAt: now,
-        players,
-        routes,
-        courtType,
-        ballHolderId,
-        ballOffset,
-        ballLoose: ballLoosePos,
-        ballTransfers,
-        marks,
-        retiredSeq: retiredSeq === -Infinity ? null : retiredSeq,
-        // Annotations aren't movement, so a board with nothing but marks on it
-        // is still a formation — this answers "does anything happen in this
-        // play?", which playback cares about and marks take no part in.
-        isFormationOnly: routes.every((r) => r.segments.length === 0) && ballTransfers.length === 0,
-      }
-    },
-    [
-      playId,
-      players,
-      routes,
-      courtType,
-      ballHolderId,
-      ballOffset,
-      ballLoosePos,
-      ballTransfers,
-      marks,
-      retiredSeq,
-    ],
-  )
-
-  const playSignature = useMemo(
-    () =>
-      playSignatureOf({
-        courtType,
-        players,
-        routes,
-        ballHolderId,
-        ballOffset,
-        ballLoose: ballLoosePos,
-        ballTransfers,
-        marks,
-      }),
-    // `retiredSeq` deliberately absent: it only ever moves because a line was
-    // drawn or undone, and that line is already in the signature. Including it
-    // would also make moving the visible-lines slider read as an unsaved edit.
-    [courtType, players, routes, ballHolderId, ballOffset, ballLoosePos, ballTransfers, marks],
-  )
+  const canPlay = !isRecording && (!!watching || canUndoLastAction || !!take)
 
   /**
-   * Has anything changed since this play was last written to storage?
-   *
-   * A play that has never been saved is only "dirty" once there is actually
-   * something to lose — otherwise a freshly opened editor would nag on the
-   * first mode switch about an empty court.
+   * One button for all of it: whatever is being watched, else whatever is on the
+   * board, else the last recording. The middle case is the safety net — a coach
+   * who forgot to press Record can still play back everything since the last R.
    */
-  const isDirty =
-    savedSignature === null
-      ? routes.some((r) => r.segments.length > 0) || ballTransfers.length > 0 || marks.length > 0
-      : playSignature !== savedSignature
-
-  /**
-   * The single persistence path. Lives here rather than in a component so the
-   * saved-signature can only ever be updated by a write that actually succeeded —
-   * localPlayStore.save throws on a full quota, and that throw propagates.
-   */
-  const savePlay = useCallback(
-    (name: string) => {
-      const snapshot = toPlaySnapshot(name)
-      localPlayStore.save(snapshot)
-      // Signature taken from the snapshot itself, not from the current render's
-      // state, so what's marked clean is exactly what was written.
-      setSavedPlay(snapshot)
-      setSavedSignature(
-        playSignatureOf({
-          courtType: snapshot.courtType ?? 'half',
-          players: snapshot.players,
-          routes: snapshot.routes,
-          ballHolderId: snapshot.ballHolderId,
-          ballOffset: snapshot.ballOffset ?? DEFAULT_BALL_OFFSET,
-          ballLoose: snapshot.ballLoose ?? null,
-          ballTransfers: snapshot.ballTransfers ?? [],
-          marks: snapshot.marks ?? [],
-        }),
+  const togglePlay = useCallback(() => {
+    if (!canPlay) return
+    if (isPlaying) {
+      clock.pause()
+      return
+    }
+    if (!watching) {
+      const board = canUndoLastAction
+      resetClock()
+      setWatching(
+        board
+          ? { play: readyPlay(snapshot(), DEFAULT_BALL_OFFSET), source: 'board' }
+          : { play: readyPlay(take!.play, DEFAULT_BALL_OFFSET), source: 'take' },
       )
-    },
-    [toPlaySnapshot],
-  )
-
-  const loadPlay = useCallback(
-    (play: Play) => {
-      stopPlayback()
-      setPlayId(play.id)
-      setPlayName(play.name)
-      setCourtTypeRaw(play.courtType ?? 'half')
-      // A load is a clean slate on both courts. Keeping the stash would mean
-      // switching courts after a load resurrects whatever was being drawn
-      // before it. Note this deliberately sets the court type *raw*, bypassing
-      // the stash-and-restore path in setCourtType.
-      courtStash.current = {}
-      setPlayers(play.players)
-      // Plays written before sequencing carry no order; stamp one from array order
-      // here, and rebase the counter so newly drawn actions land after, not among,
-      // what was loaded.
-      const seq = normalizeSequence(play.routes, play.ballTransfers ?? [], play.marks ?? [])
-      seqRef.current = seq.nextSeq
-      // Restored, not reset: lines that had aged off when this play was saved
-      // must stay off. Resetting here would let a save-and-reload resurrect
-      // exactly what erasing is no longer allowed to. Absent (`null`, or a play
-      // written before this was recorded) means nothing had been retired, and
-      // the cutoff re-derives from the lines that came in.
-      setRetiredSeq(play.retiredSeq ?? -Infinity)
-      setRoutes(seq.routes)
-      setMarks(seq.marks)
-      // A play saved with the ball on the floor has no holder *on purpose*, so
-      // the "nobody has it, give it to someone" fallback must not fire there —
-      // that fallback exists for plays written before the ball was tracked.
-      const loose = play.ballLoose ?? null
-      setBallLoosePos(loose)
-      setBallHolderId(loose ? null : play.ballHolderId ?? play.players[0]?.id ?? null)
-      // All optional — plays saved before drag mode existed simply have none.
-      setBallOffset(play.ballOffset ?? DEFAULT_BALL_OFFSET)
-      setBallTransfers(seq.transfers)
-      setBallGesture(null)
-      setBallHint(null)
-      setSelectedPlayerId(null)
-      setDrawGesture(null)
-      setMarkGesture(null)
-      setPlaybackT(0)
-      setPendingErase(null)
-      // A just-loaded play is by definition unmodified. The defaults applied
-      // above have to be mirrored here or it would read as dirty immediately.
-      setSavedPlay(play)
-      setSavedSignature(
-        playSignatureOf({
-          courtType: play.courtType ?? 'half',
-          players: play.players,
-          routes: seq.routes,
-          ballHolderId: loose ? null : play.ballHolderId ?? play.players[0]?.id ?? null,
-          ballOffset: play.ballOffset ?? DEFAULT_BALL_OFFSET,
-          ballLoose: loose,
-          ballTransfers: seq.transfers,
-          marks: seq.marks,
-        }),
-      )
-    },
-    [stopPlayback],
-  )
-
-  const newPlay = useCallback(() => {
-    stopPlayback()
-    // Keep the current court type — a coach is usually drawing several
-    // plays in the same context in one sitting.
-    const fresh = buildDefaultPlayers(courtType)
-    // Same reasoning as loadPlay — a new play starts empty on both courts.
-    courtStash.current = {}
-    setPlayId(uuid())
-    setPlayName('Untitled Play')
-    setPlayers(fresh)
-    setRoutes([])
-    seqRef.current = 0
-    setRetiredSeq(-Infinity)
-    setBallHolderId(fresh[0]?.id ?? null)
-    setBallLoosePos(null)
-    setBallOffset(DEFAULT_BALL_OFFSET)
-    setBallTransfers([])
-    setBallGesture(null)
-    setBallHint(null)
-    setSelectedPlayerId(null)
-    setDrawGesture(null)
-    setMarks([])
-    setMarkGesture(null)
-    setPlaybackT(0)
+      setOfferSave(board || !take!.saved)
+    }
     setPendingErase(null)
-    // Never saved — but an empty court isn't dirty either (see isDirty).
-    setSavedPlay(null)
-    setSavedSignature(null)
-  }, [stopPlayback, courtType])
+    clock.play()
+  }, [canPlay, isPlaying, watching, canUndoLastAction, snapshot, take, clock, resetClock])
+
+  /** Opens a play from the gallery at its starting formation. */
+  const watchSaved = useCallback(
+    (play: Play) => {
+      resetClock()
+      setPendingErase(null)
+      setOfferSave(false)
+      setWatching({ play: readyPlay(play, DEFAULT_BALL_OFFSET), source: 'saved' })
+    },
+    [resetClock],
+  )
 
   /**
-   * Throw away edits made since the last save. Reverts to the saved play if
-   * there is one, otherwise starts fresh.
-   *
-   * Note this is deliberately wider than clearAllRoutes: the dirty check covers
-   * player positions, court type and possession too, so clearing only the routes
-   * would leave the play still dirty with nothing visible left to discard.
+   * Opens the last recording from the gallery. As 'saved', not 'take': the coach
+   * may have a different play half-drawn on the board, and it has to survive this.
    */
-  const discardChanges = useCallback(() => {
-    if (savedPlay) loadPlay(savedPlay)
-    else newPlay()
-  }, [savedPlay, loadPlay, newPlay])
+  const watchTake = useCallback(() => {
+    if (!take) return
+    resetClock()
+    setPendingErase(null)
+    setOfferSave(!take.saved)
+    setWatching({
+      play: { ...readyPlay(take.play, DEFAULT_BALL_OFFSET), name: 'Last recording' },
+      source: 'saved',
+    })
+  }, [take, resetClock])
+
+  /** Files the replay on offer under a name. Throws if the write fails. */
+  const saveOffered = useCallback(
+    (name: string) => {
+      const fromBoard = watching?.source === 'board'
+      const play = watching?.play ?? take?.play
+      if (!play) return
+      const now = new Date().toISOString()
+      localPlayStore.save({ ...play, id: uuid(), name, createdAt: now, updatedAt: now })
+      if (!fromBoard && take) {
+        const next = { ...take, saved: true }
+        setTake(next)
+        lastTakeStore.set(next)
+      }
+      setOfferSave(false)
+      setBallHint(`Saved "${name}"`)
+    },
+    [watching, take],
+  )
+
+  // --- What is on screen --------------------------------------------------
+
+  /** The live board: each player at the end of their route, or under the finger dragging them. */
+  const livePlayers = useMemo(
+    () =>
+      mode !== 'drag'
+        ? players
+        : players.map((p) => {
+            // Mid-drag the gesture hasn't been committed to a route yet, so follow
+            // its tip — that's what makes the player move with the cursor.
+            const dragging = drawGesture?.playerId === p.id ? drawGesture.points : null
+            const pos = dragging?.[dragging.length - 1] ?? restingPositions.get(p.id)
+            return pos ? { ...p, x: pos.x, y: pos.y } : p
+          }),
+    [players, restingPositions, mode, drawGesture],
+  )
+
+  /** Live ball: in its holder's hands, or on the floor. */
+  const liveBall = useMemo<Point | null>(() => {
+    const holder = livePlayers.find((p) => p.id === ballHolderId)
+    if (holder)
+      return clampToCourt(
+        { x: holder.x + ballOffset.x, y: holder.y + ballOffset.y },
+        courtType,
+        ballEdgeMargin(currentBallRadius),
+      )
+    return ballLoosePos && clampToCourt(ballLoosePos, courtType, looseBallMargin(currentBallRadius))
+  }, [livePlayers, ballHolderId, ballOffset, ballLoosePos, courtType, currentBallRadius])
+
+  /**
+   * The one place that decides between the live board and a watched play. The
+   * renderer draws whichever it is handed and never has to ask.
+   */
+  const shown = useMemo(() => {
+    if (!watching) {
+      return {
+        players: livePlayers,
+        rawPlayers: players,
+        routes,
+        ballTransfers,
+        marks,
+        visibleFloor,
+        ballHolderId,
+        ballLoosePos,
+        ballPosition: liveBall,
+      }
+    }
+    const { play } = watching
+    return {
+      players: playersAt(play, watchTimeline, playbackT),
+      rawPlayers: play.players,
+      ...linesAt(play, watchTimeline, playbackT, settings.maxVisibleLines),
+      // Already limited by `linesAt`, which knows what has been drawn by now.
+      visibleFloor: -Infinity,
+      ballHolderId: play.ballHolderId,
+      ballLoosePos: play.ballLoose,
+      ballPosition: ballAt(play, watchTimeline, playbackT, currentBallRadius),
+    }
+  }, [
+    watching,
+    watchTimeline,
+    playbackT,
+    livePlayers,
+    players,
+    routes,
+    ballTransfers,
+    marks,
+    visibleFloor,
+    ballHolderId,
+    ballLoosePos,
+    liveBall,
+    settings.maxVisibleLines,
+    currentBallRadius,
+  ])
 
   return {
     settings,
@@ -1883,39 +1723,23 @@ export function usePlayEditor() {
     setMaxVisibleLines,
     setBallRadius,
     setPlayerRadius,
-    playId,
-    playName,
-    setPlayName,
-    courtType,
-    courtDimensions: COURT_DIMENSIONS[courtType],
+    // The board on screen: the live one, or the play being watched.
+    ...shown,
+    courtType: shownCourtType,
+    courtDimensions: COURT_DIMENSIONS[shownCourtType],
     setCourtType,
     flipBoard,
-    players: renderPlayers,
-    rawPlayers: players,
-    routes,
     selectedPlayerId,
     mode,
     lineType,
-    ballHolderId,
     ballOffset,
-    ballLoosePos,
-    ballTransfers,
     ballGesture,
-    ballPosition,
     ballHint,
     drawGesture,
-    marks,
     markGesture,
     startMarkGesture,
     extendMarkGesture,
     endMarkGesture,
-    markReveal,
-    /**
-     * Lines with a lower `seq` than this have aged off the board and stay off.
-     * Derived here rather than in the renderer so that the one rule — what is
-     * too old to show — can't be answered two different ways.
-     */
-    visibleFloor,
     isPlaying,
     speed,
     playbackT,
@@ -1949,18 +1773,28 @@ export function usePlayEditor() {
      * the hook — the toast needs to know which button filled the slot, never
      * what the snapshot holds.
      */
-    pendingErase: pendingErase && { kind: pendingErase.kind },
+    pendingErase: pendingErase && {
+      kind: pendingErase.kind,
+      restartedTake: pendingErase.kind === 'routes' && !!pendingErase.marks,
+    },
     undoClearAll,
     undoClearMarks,
     dismissErase,
-    play,
-    pause,
-    resetPlayback,
-    toPlaySnapshot,
-    savePlay,
-    isDirty,
-    discardChanges,
-    loadPlay,
-    newPlay,
+    isRecording,
+    startRecording,
+    stopRecording,
+    canPlay,
+    togglePlay,
+    /** Which kind of play is on screen instead of the live board, and its name if it has one. */
+    watching: watching && { source: watching.source, name: watching.play.name },
+    watchSaved,
+    watchTake,
+    leaveWatch,
+    /** Turns the play on screen, as it stands, into the live board. */
+    drawOnWatched: () => adoptWatched(playbackT),
+    take,
+    /** True while the replay on screen, or the recording just made, is unsaved. */
+    offerSave: offerSave && !isRecording,
+    saveOffered,
   }
 }
